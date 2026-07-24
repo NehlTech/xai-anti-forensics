@@ -118,6 +118,428 @@ def compute_f1(pred, target, threshold=0.5):
     return (2 * prec * rec / (prec + rec + 1e-8)).item()
 
 
+def compute_precision_recall_iou(pred, target, threshold=0.5):
+    """Return pixel-level Precision, Recall, and IoU (Jaccard) for a binary mask prediction."""
+    pred_bin = (pred > threshold).float()
+    tp = (pred_bin * target).sum()
+    fp = (pred_bin * (1 - target)).sum()
+    fn = ((1 - pred_bin) * target).sum()
+    prec = (tp / (tp + fp + 1e-8)).item()
+    rec  = (tp / (tp + fn + 1e-8)).item()
+    iou  = (tp / (tp + fp + fn + 1e-8)).item()
+    return prec, rec, iou
+
+
+def compute_psnr(original, attacked):
+    """Peak Signal-to-Noise Ratio (dB) between two image tensors in [0, 1]."""
+    mse = ((original - attacked) ** 2).mean().item()
+    if mse < 1e-12:
+        return float("inf")
+    return 10.0 * np.log10(1.0 / mse)
+
+
+def compute_linf(original, attacked):
+    """L-inf (Chebyshev) distance — maximum per-pixel perturbation magnitude."""
+    return (original - attacked).abs().max().item()
+
+
+# ---------------------------------------------------------------------------
+# XAI — Explainability Analysis Panel helpers
+# ---------------------------------------------------------------------------
+def compute_asi(H_A: np.ndarray, H_B: np.ndarray) -> tuple[np.ndarray, float]:
+    """
+    Compute the Attention Shift Index (ASI) from baseline (H_A) and post-attack (H_B) heatmaps.
+
+    Steps:
+      1. Compute the absolute pixel-wise difference: diff = |H_A − H_B|
+      2. Normalise diff to [0, 1]: norm_diff = (diff − min) / (max − min + ε)
+      3. ASI = mean(norm_diff)
+
+    Returns:
+        norm_diff : the normalised difference map (H × W, float32)
+        asi       : the scalar Attention Shift Index in [0, 1]
+    """
+    diff = np.abs(H_A - H_B)
+    norm_diff = (diff - diff.min()) / (diff.max() - diff.min() + 1e-8)
+    asi = float(norm_diff.mean())
+    return norm_diff, asi
+
+
+def compute_asi_html(asi: float) -> str:
+    """
+    Build the Explainability Analysis card HTML from a pre-computed ASI value in [0, 1].
+
+    Severity thresholds (per thesis spec):
+        0.00 – 0.25  →  Low
+        0.26 – 0.50  →  Moderate
+        0.51 – 0.75  →  Significant
+        0.76 – 1.00  →  Severe
+    """
+    asi_pct = asi * 100  # [0, 1] → percentage for display
+
+    # ---- Severity classification ----
+    if asi <= 0.25:
+        severity    = "Low"
+        badge_color = "#81c784"
+        badge_bg    = "#1b3a1c"
+        badge_emoji = " "
+        insight = (
+            "The AI's spotlight (attention) remained focused on the fake area. "
+            "The attack failed to distract the AI."
+        )
+        conclusion = (
+            "The fake object was not successfully hidden. "
+            "The AI still successfully identified the forgery because its attention did not shift "
+            "much (only a low shift of less than 25%)."
+        )
+    elif asi <= 0.50:
+        severity    = "Moderate"
+        badge_color = "#fff176"
+        badge_bg    = "#3b2e00"
+        badge_emoji = " "
+        insight = (
+            "The attack partially distracted the AI, moving its spotlight (attention) away from the fake area."
+        )
+        conclusion = (
+            f"The attack successfully confused the AI. The AI's focus shifted by {asi_pct:.1f}% "
+            "(which is a Moderate shift between 26% and 50%). Because the AI was looking at other "
+            "parts of the image, it missed some of the fake area, dropping its accuracy."
+        )
+    elif asi <= 0.75:
+        severity    = "Significant"
+        badge_color = "#ffb74d"
+        badge_bg    = "#3b1800"
+        badge_emoji = " "
+        insight = (
+            "The attack heavily distracted the AI, moving its spotlight (attention) far away from the fake area."
+        )
+        conclusion = (
+            f"The attack was highly effective. The AI's focus shifted by {asi_pct:.1f}% "
+            "(which is a Significant shift between 51% and 75%). The AI looked at completely "
+            "unrelated regions, causing it to miss the forgery almost entirely."
+        )
+    else:
+        severity    = "Severe"
+        badge_color = "#e57373"
+        badge_bg    = "#3b0000"
+        badge_emoji = " "
+        insight = (
+            "The attack completely blinded the AI, forcing its spotlight (attention) entirely off the fake area."
+        )
+        conclusion = (
+            f"The attack was completely successful. The AI's focus shifted by {asi_pct:.1f}% "
+            "(which is a Severe shift of over 75%). The AI was forced to look at irrelevant clean regions, "
+            "completely hiding the fake object."
+        )
+
+    # ---- Map rating classification ----
+    if asi <= 0.25:
+        map_rating = "Low"
+        map_color  = "#81c784"
+        map_bg     = "#1b3a1c"
+        map_emoji  = ""
+    elif asi <= 0.50:
+        map_rating = "Moderate"
+        map_color  = "#fff176"
+        map_bg     = "#3b2e00"
+        map_emoji  = ""
+    else:
+        map_rating = "High"
+        map_color  = "#e57373"
+        map_bg     = "#3b0000"
+        map_emoji  = ""
+
+    html = f"""
+<div style="border:1px solid #4a90d9;border-radius:10px;padding:18px 20px;
+            background:linear-gradient(135deg,#0a1628 0%,#0d1f3c 100%);
+            margin:10px 0 6px 0;">
+  <!-- Title -->
+  <div style="display:flex;align-items:center;gap:10px;margin-bottom:16px;">
+    <strong style="color:#7ec8e3;font-size:15px;letter-spacing:.5px;">Explainability Analysis</strong>
+  </div>
+
+  <!-- Row 1: Attention-Shift Map -->
+  <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;
+              background:rgba(255,255,255,0.04);border-radius:8px;padding:10px 14px;">
+    <div style="flex-grow:1; display:flex; justify-content:space-between; align-items:center;">
+      <div>
+        <div style="color:#90a4ae;font-size:11px;letter-spacing:.4px;text-transform:uppercase;
+                    margin-bottom:2px;">Attention-Shift Map (Average Change)</div>
+        <div style="color:#ffffff;font-size:18px;font-weight:700;letter-spacing:.5px;font-family:monospace;">
+          |H_A − H_B| = {asi_pct:.1f}%
+        </div>
+        <div style="color:#90a4ae;font-size:10px;margin-top:4px;">
+          Scale: Low (0%-25%) | Moderate (26%-50%) | High (>50%)
+        </div>
+      </div>
+      <span style="display:inline-block;padding:4px 14px;border-radius:20px;
+                   background:{map_bg};border:1px solid {map_color};
+                   color:{map_color};font-size:13px;font-weight:700;">
+        {map_rating}
+      </span>
+    </div>
+  </div>
+
+  <!-- Row 2: ASI -->
+  <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;
+              background:rgba(255,255,255,0.04);border-radius:8px;padding:10px 14px;">
+    <div>
+      <div style="color:#90a4ae;font-size:11px;letter-spacing:.4px;text-transform:uppercase;
+                  margin-bottom:2px;">Attention Shift Index</div>
+      <div style="color:#ffffff;font-size:22px;font-weight:700;letter-spacing:.5px;">
+        {asi:.2f}
+        <span style="color:#90a4ae;font-size:14px;font-weight:400;margin-left:8px;">({asi_pct:.1f}%)</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Row 3: Severity badge -->
+  <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;
+              background:rgba(255,255,255,0.04);border-radius:8px;padding:10px 14px;">
+    <div>
+      <div style="color:#90a4ae;font-size:11px;letter-spacing:.4px;text-transform:uppercase;
+                  margin-bottom:4px;">Attention Shift Severity</div>
+      <span style="display:inline-block;padding:4px 14px;border-radius:20px;
+                   background:{badge_bg};border:1px solid {badge_color};
+                   color:{badge_color};font-size:13px;font-weight:700;">
+        {severity}
+      </span>
+    </div>
+  </div>
+
+  <!-- Row 4: Insight -->
+  <div style="background:rgba(255,255,255,0.04);border-radius:8px;padding:12px 14px;
+              margin-bottom:12px;">
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+      <strong style="color:#7ec8e3;font-size:12px;letter-spacing:.4px;
+                     text-transform:uppercase;">Explainability Insight</strong>
+    </div>
+    <p style="color:#cfd8dc;font-size:13px;line-height:1.65;margin:0;">{insight}</p>
+  </div>
+
+  <!-- Row 5: Conclusion -->
+  <div style="background:rgba(255,255,255,0.04);border-radius:8px;padding:12px 14px;">
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+      <strong style="color:#7ec8e3;font-size:12px;letter-spacing:.4px;
+                     text-transform:uppercase;">Explainability Conclusion</strong>
+    </div>
+    <p style="color:#cfd8dc;font-size:13px;line-height:1.65;margin:0;">
+      <strong style="color:#a5d6a7;">Conclusion:</strong> {conclusion}
+    </p>
+  </div>
+</div>
+"""
+    return html
+
+
+# ---------------------------------------------------------------------------
+# HTML metric card builders
+# ---------------------------------------------------------------------------
+def _metric_cell(label, value, color="#7ec8e3"):
+    return (
+        '<div style="background:rgba(255,255,255,0.05);border-radius:8px;padding:10px 12px;text-align:center;">'
+        f'<div style="color:#90a4ae;font-size:10px;text-transform:uppercase;letter-spacing:.4px;margin-bottom:4px;">{label}</div>'
+        f'<div style="color:{color};font-size:17px;font-weight:700;font-family:monospace;">{value}</div>'
+        '</div>'
+    )
+
+
+def build_clean_metrics_html(f1, prec, rec, iou):
+    cells = (
+        _metric_cell("F1 Score", f"{f1:.4f}", "#7ec8e3")
+        + _metric_cell("Precision", f"{prec:.4f}", "#80cbc4")
+        + _metric_cell("Recall", f"{rec:.4f}", "#a5d6a7")
+        + _metric_cell("IoU (Jaccard)", f"{iou:.4f}", "#b39ddb")
+    )
+    formulas = (
+        '<div style="background:rgba(255,255,255,0.03);border-radius:6px;padding:10px 12px;margin-top:10px;">'
+        '<div style="color:#7ec8e3;font-size:10px;text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px;">'
+        'Mathematical Definitions</div>'
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 16px;">'
+        '<div style="font-family:monospace;font-size:11px;color:#cfd8dc;">'
+        'F1 &nbsp;= 2TP / (2TP + FP + FN)'
+        '</div>'
+        '<div style="font-family:monospace;font-size:11px;color:#cfd8dc;">'
+        'Precision = TP / (TP + FP)'
+        '</div>'
+        '<div style="font-family:monospace;font-size:11px;color:#cfd8dc;">'
+        'Recall &nbsp;= TP / (TP + FN)'
+        '</div>'
+        '<div style="font-family:monospace;font-size:11px;color:#cfd8dc;">'
+        'IoU &nbsp;&nbsp;&nbsp;= TP / (TP + FP + FN)'
+        '</div>'
+        '</div>'
+        '<div style="color:#78909c;font-size:10px;margin-top:5px;">'
+        'TP=true positive pixels &nbsp;|&nbsp; FP=false positive pixels &nbsp;|&nbsp; FN=false negative pixels'
+        '</div>'
+        '</div>'
+    )
+    return (
+        '<div style="border:1px solid #4a90d9;border-radius:8px;padding:14px 16px;'
+        'background:linear-gradient(135deg,#0d1b2a 0%,#112240 100%);margin:6px 0 10px 0;">'
+        '<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;">'
+        '<strong style="color:#7ec8e3;font-size:13px;letter-spacing:.4px;">&#x2713; Clean Detection Metrics</strong>'
+        '</div>'
+        f'<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;">{cells}</div>'
+        f'{formulas}'
+        '</div>'
+    )
+
+
+def build_attacked_metrics_html(f1_att, f1_drop, prec_att, rec_att, iou_att, psnr, linf):
+    drop_color = "#ef9a9a" if f1_drop > 50 else ("#fff176" if f1_drop > 20 else "#a5d6a7")
+    psnr_str = f"{psnr:.1f} dB" if psnr != float("inf") else "inf dB"
+    det_cells = (
+        _metric_cell("F1 (Attacked)", f"{f1_att:.4f}", "#ef9a9a")
+        + _metric_cell("F1 Drop", f"{f1_drop:.1f}%", drop_color)
+        + _metric_cell("Precision", f"{prec_att:.4f}", "#ffb74d")
+        + _metric_cell("Recall", f"{rec_att:.4f}", "#ff8a65")
+        + _metric_cell("IoU (Jaccard)", f"{iou_att:.4f}", "#ce93d8")
+    )
+    imp_cells = (
+        _metric_cell("PSNR", psnr_str, "#80deea")
+        + _metric_cell("L-inf Perturbation", f"{linf:.5f}", "#f48fb1")
+    )
+    formulas = (
+        '<div style="background:rgba(255,255,255,0.03);border-radius:6px;padding:10px 12px;margin-top:10px;">'
+        '<div style="color:#ef9a9a;font-size:10px;text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px;">'
+        'Mathematical Definitions</div>'
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 16px;">'
+        '<div style="font-family:monospace;font-size:11px;color:#cfd8dc;">'
+        'F1 Drop% = (F1_clean - F1_att) / F1_clean &times; 100'
+        '</div>'
+        '<div style="font-family:monospace;font-size:11px;color:#cfd8dc;">'
+        'Precision = TP / (TP + FP)'
+        '</div>'
+        '<div style="font-family:monospace;font-size:11px;color:#cfd8dc;">'
+        'Recall &nbsp;= TP / (TP + FN)'
+        '</div>'
+        '<div style="font-family:monospace;font-size:11px;color:#cfd8dc;">'
+        'IoU &nbsp;&nbsp;&nbsp;= TP / (TP + FP + FN)'
+        '</div>'
+        '<div style="font-family:monospace;font-size:11px;color:#cfd8dc;">'
+        'PSNR &nbsp;&nbsp;= 10 &middot; log&#x2081;&#x2080;(1 / MSE) &nbsp;[images in 0,1]'
+        '</div>'
+        '<div style="font-family:monospace;font-size:11px;color:#cfd8dc;">'
+        'L&#x221E; &nbsp;&nbsp;&nbsp;= max&#x1D62;&#x2C7C; |x_att&#x1D62;&#x2C7C; - x&#x1D62;&#x2C7C;|'
+        '</div>'
+        '</div>'
+        '<div style="color:#78909c;font-size:10px;margin-top:5px;">'
+        'MSE = mean squared error &nbsp;|&nbsp; x = original pixel &nbsp;|&nbsp; x_att = attacked pixel'
+        '</div>'
+        '</div>'
+    )
+    return (
+        '<div style="border:1px solid #e57373;border-radius:8px;padding:14px 16px;'
+        'background:linear-gradient(135deg,#1c0a0a 0%,#2a1010 100%);margin:6px 0 10px 0;">'
+        '<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;">'
+        '<strong style="color:#ef9a9a;font-size:13px;letter-spacing:.4px;">&#x26A0; Attacked Detection Metrics</strong>'
+        '</div>'
+        f'<div style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:10px;">{det_cells}</div>'
+        '<div style="color:#90a4ae;font-size:10px;text-transform:uppercase;letter-spacing:.4px;margin-bottom:6px;">Imperceptibility</div>'
+        f'<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;">{imp_cells}</div>'
+        f'{formulas}'
+        '</div>'
+    )
+
+
+def build_detector_html(det_class, entropy, mean_mag):
+    colors = {0: ("#a5d6a7", "#1b3a1c"), 1: ("#ef9a9a", "#3b0000"), 2: ("#ffb74d", "#3b1800")}
+    color, bg = colors.get(det_class, ("#ffffff", "#1a1a2e"))
+    label_text = ["Clean", "Local Attack (SEAR-style)", "Global Attack"][det_class]
+    feat_cells = (
+        _metric_cell("Spatial Entropy", f"{entropy:.4f}", "#80deea")
+        + _metric_cell("Mean Magnitude", f"{mean_mag:.4f}", "#f48fb1")
+    )
+    formulas = (
+        '<div style="background:rgba(255,255,255,0.03);border-radius:6px;padding:10px 12px;margin-top:10px;">'
+        '<div style="color:#80deea;font-size:10px;text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px;">'
+        'Mathematical Definitions (Grad-CAM Features)</div>'
+        '<div style="display:grid;grid-template-columns:1fr;gap:5px;">'
+        '<div style="font-family:monospace;font-size:11px;color:#cfd8dc;">'
+        'H(p) = &minus;&sum; p&middot;log(p + &epsilon;) &nbsp;&nbsp;'
+        '[p = normalised Grad-CAM map pixels, &epsilon;=1e-8]'
+        '</div>'
+        '<div style="font-family:monospace;font-size:11px;color:#cfd8dc;">'
+        '&mu; &nbsp;= mean(|H_A &minus; H_B|) &nbsp;&nbsp;'
+        '[Attention Shift Index / Mean Magnitude]'
+        '</div>'
+        '<div style="font-family:monospace;font-size:11px;color:#cfd8dc;">'
+        'Input to LogReg classifier: [H(p), &mu;] &rarr; {Clean, Local, Global}'
+        '</div>'
+        '</div>'
+        '<div style="color:#78909c;font-size:10px;margin-top:5px;">'
+        'H_A = baseline Grad-CAM &nbsp;|&nbsp; H_B = post-attack Grad-CAM &nbsp;|&nbsp; '
+        'Higher entropy = more diffuse attention (attacked signature)'
+        '</div>'
+        '</div>'
+    )
+    return (
+        f'<div style="border:1px solid {color};border-radius:8px;padding:14px 16px;'
+        'background:linear-gradient(135deg,#0d0d1a 0%,#12122a 100%);margin:6px 0 10px 0;">'
+        '<div style="color:#90a4ae;font-size:10px;text-transform:uppercase;letter-spacing:.4px;margin-bottom:8px;">'
+        'Spatial-Concentration Detector</div>'
+        f'<span style="display:inline-block;padding:5px 16px;border-radius:20px;background:{bg};'
+        f'border:1px solid {color};color:{color};font-size:14px;font-weight:700;margin-bottom:12px;">'
+        f'{label_text}</span>'
+        '<div style="color:#90a4ae;font-size:10px;text-transform:uppercase;letter-spacing:.4px;margin-bottom:6px;">'
+        'Grad-CAM Features Used</div>'
+        f'<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;">{feat_cells}</div>'
+        f'{formulas}'
+        '</div>'
+    )
+
+
+def build_suppression_html(info_text=None, f1_rec=None, prec_rec=None, rec_rec=None, iou_rec=None):
+    if f1_rec is None:
+        return (
+            '<div style="border:1px solid #555;border-radius:8px;padding:14px 16px;'
+            'background:rgba(255,255,255,0.03);margin:6px 0 10px 0;">'
+            f'<div style="color:#90a4ae;font-size:13px;">{info_text}</div>'
+            '</div>'
+        )
+    cells = (
+        _metric_cell("Recovered F1", f"{f1_rec:.4f}", "#a5d6a7")
+        + _metric_cell("Precision", f"{prec_rec:.4f}", "#80cbc4")
+        + _metric_cell("Recall", f"{rec_rec:.4f}", "#c5e1a5")
+        + _metric_cell("IoU (Jaccard)", f"{iou_rec:.4f}", "#b39ddb")
+    )
+    formulas = (
+        '<div style="background:rgba(255,255,255,0.03);border-radius:6px;padding:10px 12px;margin-top:10px;">'
+        '<div style="color:#a5d6a7;font-size:10px;text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px;">'
+        'Mathematical Definitions (Post-Suppression)</div>'
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 16px;">'
+        '<div style="font-family:monospace;font-size:11px;color:#cfd8dc;">'
+        'F1 &nbsp;= 2TP / (2TP + FP + FN)'
+        '</div>'
+        '<div style="font-family:monospace;font-size:11px;color:#cfd8dc;">'
+        'Precision = TP / (TP + FP)'
+        '</div>'
+        '<div style="font-family:monospace;font-size:11px;color:#cfd8dc;">'
+        'Recall &nbsp;= TP / (TP + FN)'
+        '</div>'
+        '<div style="font-family:monospace;font-size:11px;color:#cfd8dc;">'
+        'IoU &nbsp;&nbsp;&nbsp;= TP / (TP + FP + FN)'
+        '</div>'
+        '</div>'
+        '<div style="color:#78909c;font-size:10px;margin-top:5px;">'
+        'Suppression: x&prime; = x_att &middot;(1&minus;R) + AvgPool(x_att) &middot;R &nbsp;&nbsp;'
+        '[R = top-20% Grad-CAM region mask]'
+        '</div>'
+        '</div>'
+    )
+    return (
+        '<div style="border:1px solid #66bb6a;border-radius:8px;padding:14px 16px;'
+        'background:linear-gradient(135deg,#071a09 0%,#0e2b10 100%);margin:6px 0 10px 0;">'
+        '<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;">'
+        '<strong style="color:#a5d6a7;font-size:13px;letter-spacing:.4px;">&#x21BA; Suppression Recovery Metrics</strong>'
+        '</div>'
+        f'<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;">{cells}</div>'
+        f'{formulas}'
+        '</div>'
+    )
+
+
 def to_display(tensor_3hw):
     arr = tensor_3hw.detach().cpu().numpy().transpose(1, 2, 0)
     return (np.clip(arr, 0, 1) * 255).astype(np.uint8)
@@ -230,17 +652,21 @@ def _step1_tensors(x, m):
     """Step 1: clean detection + baseline heatmap. Returns (section_a_outputs, state)."""
     with torch.no_grad():
         clean_pred = torch.sigmoid(supervisor(x))
+
     f1_clean = compute_f1(clean_pred, m)
+    prec_clean, rec_clean, iou_clean = compute_precision_recall_iou(clean_pred, m)
 
     H_A, _ = compute_heatmap(supervisor, gradcam_hook, x)
 
     state = {"x": x, "m": m, "H_A": H_A, "clean_pred": clean_pred}
 
+    metrics_html = build_clean_metrics_html(f1_clean, prec_clean, rec_clean, iou_clean)
+
     section_a = (
         to_display(x[0]),
         mask_to_display(m[0]),
         mask_to_display(clean_pred[0]),
-        f"Clean F1: **{f1_clean:.4f}**",
+        metrics_html,
         heatmap_to_display(H_A),
     )
     return section_a, state
@@ -257,7 +683,7 @@ def step1_demo(choice):
     m = (mask_t > 0.5).float().unsqueeze(0)
 
     section_a, state = _step1_tensors(x, m)
-    return section_a + (None,) * 7 + (state, gr.update(interactive=True))
+    return section_a + (None,) * 8 + (state, gr.update(interactive=True))
 
 
 def step1_upload(image, mask):
@@ -271,7 +697,7 @@ def step1_upload(image, mask):
         m = (mask_t > 0.5).float().unsqueeze(0)
 
     section_a, state = _step1_tensors(x, m)
-    return section_a + (None,) * 7 + (state, gr.update(interactive=True))
+    return section_a + (None,) * 8 + (state, gr.update(interactive=True))
 
 
 def _step2_tensors(state):
@@ -282,8 +708,14 @@ def _step2_tensors(state):
     with torch.no_grad():
         x_att = torch.clamp(x + concealer(x), 0, 1)
         att_pred = torch.sigmoid(supervisor(x_att))
+
     f1_att  = compute_f1(att_pred, m)
     f1_drop = (f1_clean - f1_att) / (f1_clean + 1e-8) * 100
+    prec_att, rec_att, iou_att = compute_precision_recall_iou(att_pred, m)
+
+    # Imperceptibility metrics
+    psnr = compute_psnr(x, x_att)
+    linf = compute_linf(x, x_att)
 
     H_B, _ = compute_heatmap(supervisor, gradcam_hook, x_att)
     attr_map = np.abs(H_A - H_B)
@@ -292,26 +724,34 @@ def _step2_tensors(state):
     entropy  = float(-np.sum(attr_map * np.log(attr_map + 1e-8)))
     mean_mag = float(attr_map.mean())
     det_class = int(detector.predict(np.array([[entropy, mean_mag]]))[0])
-    det_label = f"**Detector: {CLASS_LABELS[det_class]}**"
+
+    # Build rich HTML cards
+    attacked_html = build_attacked_metrics_html(
+        f1_att, f1_drop, prec_att, rec_att, iou_att, psnr, linf
+    )
+    detector_html = build_detector_html(det_class, entropy, mean_mag)
+    xai_html      = compute_asi_html(mean_mag)
 
     if det_class == 0:
         s4_img  = None
-        s4_info = "Not applied — classified as clean"
+        s4_html = build_suppression_html("Not applied — classified as clean")
     else:
         with torch.no_grad():
             sup_pred = torch.sigmoid(supervisor(suppress(x_att, attr_map)))
-        f1_rec  = compute_f1(sup_pred, m)
+        f1_rec               = compute_f1(sup_pred, m)
+        prec_rec, rec_rec, iou_rec = compute_precision_recall_iou(sup_pred, m)
         s4_img  = mask_to_display(sup_pred[0])
-        s4_info = f"Recovered F1: **{f1_rec:.4f}**"
+        s4_html = build_suppression_html(None, f1_rec, prec_rec, rec_rec, iou_rec)
 
     return (
         to_display(x_att[0]),
         mask_to_display(att_pred[0]),
-        f"Attacked F1: **{f1_att:.4f}** | Drop: **{f1_drop:.1f}%**",
+        attacked_html,
         heatmap_to_display(attr_map),
-        det_label,
+        xai_html,
+        detector_html,
         s4_img,
-        s4_info,
+        s4_html,
     )
 
 
@@ -323,7 +763,7 @@ def step2_run(state):
 
 def reset_section():
     """Clears Section A + Section B outputs, the State, and disables Button 2."""
-    return (None,) * 12 + (None, gr.update(interactive=False))
+    return (None,) * 13 + (None, gr.update(interactive=False))
 
 
 # ---------------------------------------------------------------------------
@@ -337,8 +777,42 @@ def _section_a_b(prefix):
         a_orig = gr.Image(label="Original Image", type="numpy")
         a_gt   = gr.Image(label="Ground Truth Mask", type="numpy")
         a_pred = gr.Image(label="Supervisor Prediction (Clean)", type="numpy")
-    a_f1   = gr.Markdown()
-    a_heat = gr.Image(label="Baseline Heatmap (H_A)", type="numpy")
+    gr.HTML("""
+    <div style="border:1px solid #4a90d9;border-radius:8px;padding:12px 16px;background:linear-gradient(135deg,#0d1b2a 0%,#112240 100%);margin:6px 0 10px 0;">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+        <strong style="color:#7ec8e3;font-size:14px;letter-spacing:.4px;">Prediction Legend</strong>
+      </div>
+      <div style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:8px;">
+        <span style="display:flex;align-items:center;gap:6px;">
+          <span style="display:inline-block;width:16px;height:16px;background:#fff;border:1px solid #555;border-radius:3px;"></span>
+          <span style="color:#ffffff;font-size:13px;"><strong style='color:#ffffff;'>White Pixels</strong> — Predicted <em style='color:#ffffff;'>tampered</em> (forged)</span>
+        </span>
+        <span style="display:flex;align-items:center;gap:6px;">
+          <span style="display:inline-block;width:16px;height:16px;background:#111;border:1px solid #555;border-radius:3px;"></span>
+          <span style="color:#ffffff;font-size:13px;"><strong style='color:#ffffff;'>Black Pixels</strong> — Predicted <em style='color:#ffffff;'>authentic</em> (not tampered)</span>
+        </span>
+      </div>
+      <p style="color:#90a4ae;font-size:12px;margin:0;">A clean baseline prediction closely matching the ground truth mask indicates the detector correctly localises the forgery before any attack.</p>
+    </div>
+    """)
+    a_metrics = gr.HTML(value="")
+    a_heat = gr.Image(label="Before Attack Heatmap (H_A)", type="numpy")
+
+    gr.Markdown(
+        """
+---
+### Heatmap Legend
+*Applies to **Before Attack Heatmap**, **After Attack Heatmap**, and **Attention-Shift Map**.*
+
+| Colour | Meaning |
+|--------|---------|
+| **Red** | High Detector Attention |
+| **Orange** | Moderate-High Attention |
+| **Yellow** | Moderate Attention |
+| **Green** | Low Attention |
+| **Blue** | Minimal or No Attention |
+"""
+    )
 
     gr.Markdown("---\n## Step 2: Attack and Explanation")
     step2_btn = gr.Button(
@@ -349,21 +823,76 @@ def _section_a_b(prefix):
     with gr.Row():
         b_att  = gr.Image(label="Anti-Forensic Image", type="numpy")
         b_pred = gr.Image(label="Attacked Prediction", type="numpy")
-    b_info = gr.Markdown()
+    b_info = gr.HTML(value="")
+    gr.HTML("""
+    <div style="border:1px solid #e57373;border-radius:8px;padding:12px 16px;background:linear-gradient(135deg,#1c0a0a 0%,#2a1010 100%);margin:6px 0 10px 0;">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+        <strong style="color:#ef9a9a;font-size:14px;letter-spacing:.4px;">Attacked Prediction — Explanation</strong>
+      </div>
+      <div style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:10px;">
+        <span style="display:flex;align-items:center;gap:6px;">
+          <span style="display:inline-block;width:16px;height:16px;background:#fff;border:1px solid #555;border-radius:3px;"></span>
+          <span style="color:#ffffff;font-size:13px;"><strong style='color:#ffffff;'>White Pixels</strong> — Detector still flags as <em style='color:#ffffff;'>tampered</em></span>
+        </span>
+        <span style="display:flex;align-items:center;gap:6px;">
+          <span style="display:inline-block;width:16px;height:16px;background:#111;border:1px solid #555;border-radius:3px;"></span>
+          <span style="color:#ffffff;font-size:13px;"><strong style='color:#ffffff;'>Black Pixels</strong> — Forgery hidden from detector</span>
+        </span>
+      </div>
+      <ul style="margin:0;padding-left:18px;line-height:1.7;">
+        <li style="color:#ffffff;font-size:12px;">Large <strong style='color:#ffffff;'>black regions</strong> over the actual forged area indicate the adversarial attack has <strong style='color:#ef9a9a;'>successfully hidden</strong> the manipulation.</li>
+        <li style="color:#ffffff;font-size:12px;"><strong style='color:#ffffff;'>Scattered white pixels</strong> outside the ground truth indicate detector confusion caused by the perturbation.</li>
+        <li style="color:#ffffff;font-size:12px;">The accompanying <strong style='color:#ffffff;'>F1 Score &amp; Drop</strong> quantifies how much the attack degraded detection accuracy.</li>
+      </ul>
+    </div>
+    """)
     with gr.Row():
         with gr.Column():
-            b_heat = gr.Image(label="Attention-Shift Map (|H_A - H_B|)", type="numpy")
+            gr.Markdown(
+                """
+#### Attention-Shift Legend
+| Colour | Meaning |
+|--------|---------|
+| **Red** | Large Attention Change |
+| **Yellow** | Moderate Attention Change |
+| **Blue** | Little or No Attention Change |
+"""
+            )
+            b_heat = gr.Image(label="Attention-Shift Map (|H_A − H_B|)", type="numpy")
+            b_xai  = gr.HTML(value="")
         with gr.Column():
-            b_det  = gr.Markdown()
+            b_det  = gr.HTML(value="")
     with gr.Row():
         with gr.Column():
-            b_supp_img  = gr.Image(label="Recovered Prediction (Suppression)", type="numpy")
+            b_supp_img  = gr.Image(label="Post-Attack Evaluation", type="numpy")
+            gr.HTML("""
+            <div style="border:1px solid #66bb6a;border-radius:8px;padding:12px 16px;background:linear-gradient(135deg,#071a09 0%,#0e2b10 100%);margin:6px 0 10px 0;">
+              <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+                <strong style="color:#a5d6a7;font-size:14px;letter-spacing:.4px;">Post-Attack Evaluation — Explanation</strong>
+              </div>
+              <div style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:10px;">
+                <span style="display:flex;align-items:center;gap:6px;">
+                  <span style="display:inline-block;width:16px;height:16px;background:#fff;border:1px solid #555;border-radius:3px;"></span>
+                  <span style="color:#cfd8dc;font-size:13px;"><strong style='color:#ffffff;'>White Pixels</strong> — Regions re-identified as <em style='color:#cfd8dc;'>tampered</em> after suppression</span>
+                </span>
+                <span style="display:flex;align-items:center;gap:6px;">
+                  <span style="display:inline-block;width:16px;height:16px;background:#111;border:1px solid #555;border-radius:3px;"></span>
+                  <span style="color:#cfd8dc;font-size:13px;"><strong style='color:#ffffff;'>Black Pixels</strong> — Still below detection threshold</span>
+                </span>
+              </div>
+              <ul style="margin:0;padding-left:18px;line-height:1.7;">
+                <li style="color:#cfd8dc;font-size:12px;">A prediction that <strong style='color:#ffffff;'>closely matches the ground truth</strong> indicates successful forgery re-localisation.</li>
+                <li style="color:#cfd8dc;font-size:12px;">Suppression blurs the high-attribution region identified by the Attention-Shift Map, disrupting the adversarial perturbation pattern.</li>
+                <li style="color:#cfd8dc;font-size:12px;">The <strong style='color:#ffffff;'>Recovered F1 Score</strong> quantifies how well the suppression restored detection accuracy relative to the clean baseline.</li>
+              </ul>
+            </div>
+            """)
         with gr.Column():
-            b_supp_info = gr.Markdown()
+            b_supp_info = gr.HTML(value="")
 
     state = gr.State(value=None)
-    section_a = [a_orig, a_gt, a_pred, a_f1, a_heat]
-    section_b = [b_att, b_pred, b_info, b_heat, b_det, b_supp_img, b_supp_info]
+    section_a = [a_orig, a_gt, a_pred, a_metrics, a_heat]
+    section_b = [b_att, b_pred, b_info, b_heat, b_xai, b_det, b_supp_img, b_supp_info]
     return step1_btn, step2_btn, section_a, section_b, state
 
 
