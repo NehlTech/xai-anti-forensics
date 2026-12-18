@@ -1,0 +1,126 @@
+Loading Supervisor...
+Loaded.
+Evaluating 2246 / 2246 test images (clean, no attack, CPU)...
+  [100/2246] processed
+  [200/2246] processed
+  [300/2246] processed
+  [400/2246] processed
+  [500/2246] processed
+  [600/2246] processed
+  [700/2246] processed
+  [800/2246] processed
+  [900/2246] processed
+  [1000/2246] processed
+  [1100/2246] processed
+  [1200/2246] processed
+  [1300/2246] processed
+  [1400/2246] processed
+  [1500/2246] processed
+  [1600/2246] processed
+  [1700/2246] processed
+  [1800/2246] processed
+  [1900/2246] processed
+  [2000/2246] processed
+  [2100/2246] processed
+  [2200/2246] processed
+  [2246/2246] processed
+
+==========================================================================================
+OVERALL (N=2246)
+==========================================================================================
+Metric                      Mean         Std
+mask_frac                 0.0580      0.1102
+f1_default                0.2925      0.3858
+prec_default              0.3255      0.4108
+rec_default               0.3208      0.4171
+f1_best                   0.3599      0.3995
+t_best                    0.4192      0.2786
+mean_pred_inside          0.3216      0.3899
+mean_pred_outside         0.0215      0.0430
+auroc                     0.8162      0.2244
+
+==========================================================================================
+Breakdown by forgery_type = 'copy-move' (N=1321)
+==========================================================================================
+Metric                      Mean         Std
+mask_frac                 0.0475      0.0902
+f1_default                0.2146      0.3388
+prec_default              0.2556      0.3815
+rec_default               0.2396      0.3756
+f1_best                   0.2899      0.3663
+t_best                    0.3842      0.2695
+mean_pred_inside          0.2449      0.3491
+mean_pred_outside         0.0206      0.0340
+auroc                     0.7930      0.2281
+
+==========================================================================================
+Breakdown by forgery_type = 'removal' (N=491)
+==========================================================================================
+Metric                      Mean         Std
+mask_frac                 0.0175      0.0431
+f1_default                0.0978      0.2051
+prec_default              0.1107      0.2420
+rec_default               0.1389      0.2870
+f1_best                   0.1459      0.2478
+t_best                    0.4036      0.2320
+mean_pred_inside          0.1485      0.2661
+mean_pred_outside         0.0201      0.0293
+auroc                     0.7553      0.2340
+
+==========================================================================================
+Breakdown by forgery_type = 'splicing' (N=434)
+==========================================================================================
+Metric                      Mean         Std
+mask_frac                 0.1356      0.1666
+f1_default                0.7501      0.3203
+prec_default              0.7813      0.2990
+rec_default               0.7739      0.3390
+f1_best                   0.8150      0.2725
+t_best                    0.5433      0.3166
+mean_pred_inside          0.7508      0.3154
+mean_pred_outside         0.0260      0.0710
+auroc                     0.9556      0.1221
+
+==========================================================================================
+Breakdown by source = 'casia2' (N=1246)
+==========================================================================================
+Metric                      Mean         Std
+mask_frac                 0.0875      0.1358
+f1_default                0.4512      0.4202
+prec_default              0.4953      0.4315
+rec_default               0.4762      0.4453
+f1_best                   0.5261      0.4168
+t_best                    0.4513      0.3021
+mean_pred_inside          0.4677      0.4163
+mean_pred_outside         0.0227      0.0510
+auroc                     0.8545      0.2179
+
+==========================================================================================
+Breakdown by source = 'defacto_copymove' (N=509)
+==========================================================================================
+Metric                      Mean         Std
+mask_frac                 0.0246      0.0423
+f1_default                0.0919      0.2130
+prec_default              0.1170      0.2719
+rec_default               0.1160      0.2644
+f1_best                   0.1595      0.2603
+t_best                    0.3555      0.2457
+mean_pred_inside          0.1309      0.2464
+mean_pred_outside         0.0200      0.0307
+auroc                     0.7812      0.2113
+
+==========================================================================================
+Breakdown by source = 'defacto_inpainting' (N=491)
+==========================================================================================
+Metric                      Mean         Std
+mask_frac                 0.0175      0.0431
+f1_default                0.0978      0.2051
+prec_default              0.1107      0.2420
+rec_default               0.1389      0.2870
+f1_best                   0.1459      0.2478
+t_best                    0.4036      0.2320
+mean_pred_inside          0.1485      0.2661
+mean_pred_outside         0.0201      0.0293
+auroc                     0.7553      0.2340
+
+Raw per-image records saved to D:\xai-anti-forensics\results\weak_detector_diagnosis_raw.json

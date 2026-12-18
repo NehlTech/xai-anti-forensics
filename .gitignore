@@ -5,3 +5,6 @@ __pycache__/
 *.pyc
 .ipynb_checkpoints/
 .gradio/
+
+# raw original lab notebook: 23 MB of outputs and personal emails; the cleaned copy is the one to publish
+notebooks/XIA-Anti.ipynb

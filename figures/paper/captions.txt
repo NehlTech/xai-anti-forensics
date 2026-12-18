@@ -1,0 +1,27 @@
+fig1_pipeline
+TRACE pipeline. The Concealer's output is multiplied by the forgery mask, so only pixels inside the forged region can change. Grad-CAM on the clean and attacked images gives the attention-shift map used for explanation, attack-type detection and suppression.
+
+fig2_examples
+Test-set examples. Columns: forged image, true forgery mask, the target localiser's prediction on the clean image, attacked image, pixel change amplified 8 times (grey means no change), and prediction after the attack.
+
+fig3_attack_comparison
+Attack comparison on 2246 test images against the target localiser. Lower is a stronger attack and further left means fewer false alarms; bars are bootstrap 95% confidence intervals on recall. Global BIM and MIM lower F1 mainly by flagging background as forged.
+
+fig4_permutation_control
+Permutation control on 2246 test images: each attention-shift map is paired with its own perturbation and mask (real) or with another image's (shuffled). A metric measures per-image correspondence only if real is well above shuffled. ESS separates weakly because most of it does not depend on the pairing. The dotted line marks chance.
+
+fig5_defence
+Adversarial fine-tuning. (a) When the Concealer's perturbation is placed in the wrong region, the defended model flags that region rather than the real forgery; undefended and no-attack control models do not. (b) Detection recovers only against the fixed Concealer and collapses against an attack crafted against the defended model (adaptive PGD is evaluated on the defended model only).
+
+fig6_seeds_training
+Reproducibility over three seeds. Left: validation recall by epoch (each seed also uses a different validation split). Right: test-set recall and false alarms of each seed's final model; the line is the mean.
+
+fig7_ablations
+Ablations, each trained for stage 1 only with one change (single seed) and scored on the full test set. (a) Detection of the forged region against PSNR; the star is the full model. Removing the saturation penalty or GroupNorm weakens the attack; the budget can be reduced with little loss of strength. (b) Without the mask gate, change appears outside the forged region (by construction it is exactly zero otherwise).
+
+fig8_transfer
+Transfer to other localisers. Every attack was built using only the target. Bars show the drop in the share of the forged region detected, relative to each localiser's clean figure; error bars for our attack span the three seeds. Among attacks confined to the forged region, ours transfers best; global attacks transfer well but alter the whole image.
+
+thesis_rejected_design
+Why the loss-constrained design was rejected: after its attack the detector finds more of the forged region and flags far more background, so its F1 drop came from false alarms. The mask-gated Concealer hides the forgery without them.
+
