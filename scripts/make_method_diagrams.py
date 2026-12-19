@@ -70,7 +70,7 @@ def concealer():
     c.arrow((X[1], yB + h / 2), (X[0] + w, yB + h / 2))
     for i in range(3):
         c.arrow((X[i] + w / 2, yA), (X[i] + w / 2, yB + h), color="#888888", ls="--")
-    c.text(X[3] + w / 2, yB + h / 2, "dashed: skip\nconnections", fs=FS - 0.5)
+    c.text(X[0] + w / 2 + 0.3, 0.33, "dashed arrows:\nskip connections", fs=FS - 0.5)
     c.box(X[0], yC, w, h, "Output conv\n3 channels", DEC)
     c.arrow((X[0] + w / 2, yB), (X[0] + w / 2, yC + h))
     c.box(X[1], yC, w, h, "G(x) = 0.1 \u00d7 tanh(\u00b7)", OUTC)
@@ -82,11 +82,9 @@ def concealer():
     c.arrow((X[2] + w / 2, yD + 0.45), (X[2] + w / 2, yC))
     c.box(X[3] + 0.3, yD, w - 0.3, 0.45, "Attacked image\nx + M \u2299 G(x)", IN)
     c.arrow((X[3] + 0.3 + (w - 0.3) / 2, yC), (X[3] + 0.3 + (w - 0.3) / 2, yD + 0.45))
-    # x bypass (dotted) along the left edge to the addition
-    c.line([X[0] + 0.02, 0.02, 0.02], [4.45, 4.45, 0.0], color="#777777", ls=":")
-    c.line([0.02, X[3] + 0.1], [0.0, 0.0], color="#777777", ls=":")
-    c.arrow((X[3] + 0.1, 0.0), (X[3] + 0.1, yC), color="#777777", ls=":")
-    c.text(X[1] + w / 2, 0.30, "x passes unchanged\nto the addition", fs=FS - 0.5)
+    # input copy goes straight to the addition (short arrow, no loop around the figure)
+    c.box(X[3] + 0.2, yC + h + 0.4, w - 0.4, 0.36, "input x (copy)", IN, fs=FS - 0.5)
+    c.arrow((X[3] + w / 2, yC + h + 0.4), (X[3] + w / 2, yC + h), color="#777777")
     c.save("fig_concealer_architecture")
 
 
