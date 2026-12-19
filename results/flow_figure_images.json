@@ -1,0 +1,59 @@
+{
+ "seed": 0,
+ "localised": [
+  "casia2/images/casia_01263.jpg",
+  "casia2/images/casia_00651.jpg",
+  "casia2/images/casia_01840.jpg"
+ ],
+ "pipeline": "casia2/images/casia_00651.jpg",
+ "random": [
+  "casia2/images/casia_01263.jpg",
+  "casia2/images/casia_03521.jpg",
+  "defacto_inpainting/images/defip_01516.jpg",
+  "defacto_inpainting/images/defip_01289.jpg",
+  "defacto_copymove/images/defcm_00407.jpg",
+  "defacto_copymove/images/defcm_00324.jpg"
+ ],
+ "recall": {
+  "casia2/images/casia_01263.jpg": [
+   0.9765921831130981,
+   0.0,
+   0.0
+  ],
+  "casia2/images/casia_03521.jpg": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "casia2/images/casia_00651.jpg": [
+   0.9903429746627808,
+   0.0,
+   0.0
+  ],
+  "defacto_inpainting/images/defip_01516.jpg": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "defacto_inpainting/images/defip_01289.jpg": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "casia2/images/casia_01840.jpg": [
+   0.994514524936676,
+   0.0,
+   0.0
+  ],
+  "defacto_copymove/images/defcm_00407.jpg": [
+   0.9066894054412842,
+   0.0,
+   0.05538985878229141
+  ],
+  "defacto_copymove/images/defcm_00324.jpg": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ }
+}
