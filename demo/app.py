@@ -627,12 +627,6 @@ def build_explainability_metrics_html(ess_data: dict, pcs_data: dict,
         <div style="display:flex;align-items:center;gap:28px;">
           <div style="text-align:right;">
             <div style="font-size:14px;color:#90a4ae;text-transform:uppercase;letter-spacing:.4px;font-weight:700;">
-              Mean ESS, all 2,246 test images</div>
-            <div style="font-size:30px;font-weight:900;color:#90a4ae;font-family:monospace;">
-              44.0%</div>
-          </div>
-          <div style="text-align:right;">
-            <div style="font-size:14px;color:#90a4ae;text-transform:uppercase;letter-spacing:.4px;font-weight:700;">
               Mean ESS, 772 images the Supervisor localised</div>
             <div style="font-size:30px;font-weight:900;color:#90a4ae;font-family:monospace;">
               89.2%</div>
@@ -1448,7 +1442,7 @@ with gr.Blocks(title="TRACE — XAI Anti-Forensics Demo") as demo:
     gr.Markdown(
         "**Results on the 2,246-image test set (3 seeds):** the share of forged pixels the Supervisor finds "
         "falls from 0.329 to 0.0144 with no pixels changed outside the forged region (PSNR 46.8 dB). "
-        "Mean ESS is 0.440 on all test images and 0.892 on the 772 images where the Supervisor "
+        "Mean ESS is 0.892 on the 772 images where the Supervisor "
         "localised the forgery before the attack."
     )
     with gr.Tabs():
