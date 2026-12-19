@@ -1,0 +1,215 @@
+{
+  "experiment": "Concealer fine-tuning with an explicit attention-alignment loss term",
+  "motivation": "Notebook 09's diagnostic breakdown (full 2,246-image test split, joint_v11_checkpoint.pt) found AGP (pixel-level attribution precision) stuck low (3.25% overall) and essentially uniform across every forgery type and data source -- not a data-specific weakness. A LayerCAM-vs-vanilla-Grad-CAM ablation (swapping the attribution *measurement* method, no retraining) produced no meaningful change in AGP or ESS, which ruled out 'the attribution formula is too coarse' as the explanation. The remaining hypothesis: the Concealer's perturbation and the Supervisor's attention shift were never trained to coincide in the first place -- so this experiment adds a fourth loss term that explicitly rewards that alignment during training.",
+
+  "new_loss_term": {
+    "formula": "L_align = 1 - cosine_similarity(blur(|H_after - H_before|), blur(|x_att - x|))",
+    "description": "H_before/H_after are Grad-CAM attention maps computed before and after the attack. Minimizing L_align rewards the attention-shift map and the actual pixel perturbation landing in the same spatial location. Blur is a fixed 7x7 Gaussian (sigma=3.0), matching the smoothing already used by the AF component of the ESS metric, for train/eval consistency.",
+    "mechanism": "Computing H_after requires a Grad-CAM backward pass; training against it requires backpropagating through that backward pass (a double-backward / second-order gradient) into the Concealer's weights. Implemented via torch.autograd.grad(..., create_graph=True) on the Supervisor's decoder.blocks[-1] activations (confirmed by direct inspection to already be full 512x512 resolution -- there is no finer layer to borrow detail from, which is also why the earlier LayerCAM attempt couldn't help: both vanilla Grad-CAM and LayerCAM only differ in how they weight the same already-blurry 16 channels at that layer).",
+    "total_loss": "L_total = L_adv_capped + ALPHA_PRETEXT * L_pretext + BETA_HINGE * L_hinge + LAMBDA_ALIGN * L_align"
+  },
+
+  "bug_found_and_fixed": {
+    "symptom": "First two fine-tuning attempts (LAMBDA_ALIGN=2.0, then 0.5) both made every metric worse in the same direction -- F1(attacked) rose (attack got weaker) and AGP fell, the opposite of a lambda-controlled trade-off. The training log showed l_adv (the adversarial loss) decreasing monotonically toward 0, which is backwards: that term should represent how successfully the attack fools the detector.",
+    "root_cause": "The thesis document's own LaTeX writes L_adv_capped = max(-2.0, BCE(S(x_att), M)) with no minus sign. That is mathematically impossible to reconcile with the thesis's own reported Ablation 1 numbers (nb09_ablation_loss_design.json: 'stabilized cleanly at approximately -1.99', uncapped 'climbed toward the numerical ceiling (~-13)') -- plain BCE is never negative, so max(-2.0, BCE) could never produce -1.99; the cap would be a permanent no-op. The correct formula, consistent with those numbers, is max(-2.0, -BCE(S(x_att), M)): the Concealer minimizes this by driving BCE *up* (fooling the detector), and the -2.0 floor stops that reward from growing unbounded.",
+    "fix": "Negated BCE before applying the cap: torch.clamp(-bce, min=-2.0). Verified post-fix: l_adv converges smoothly toward -2.0 as training progresses (ending near -1.98 after 3 epochs), exactly matching the thesis's own documented ablation number.",
+    "lesson": "An easy, specific trap when reconstructing a training procedure from a written description rather than original code: a document's math notation can silently omit a sign its own reported numbers require. Caught here by cross-referencing a new training run's live loss values against a different, already-published ablation table in the same thesis."
+  },
+
+  "hyperparameters_final_run": {
+    "base_checkpoint": "models/joint_v11_checkpoint.pt (Concealer weights only; fine-tuned from this, not trained from scratch)",
+    "supervisor": "models/supervisor_v3_checkpoint.pt, fully frozen (requires_grad=False on all parameters) throughout",
+    "LR": 1e-4,
+    "ALPHA_PRETEXT": 2.0,
+    "BETA_HINGE": 8.0,
+    "LAMBDA_ALIGN": 2.0,
+    "HINGE_DELTA": 0.01,
+    "ADV_CAP": -2.0,
+    "BATCH_SIZE": 4,
+    "GRAD_ACCUM_STEPS": 2,
+    "EPOCHS": 3,
+    "TRAIN_SUBSET": "None (full 6,735-image train split)",
+    "optimizer": "Adam",
+    "hardware": "Colab A100, ~6.25 min/epoch (real batching, not per-image gradient accumulation)",
+    "notebook": "notebooks/colab_retrain_concealer_alignment.ipynb",
+    "output_checkpoint": "models/joint_v12_aligned_checkpoint.pt"
+  },
+
+  "training_log_final_run": {
+    "l_align_trend": "0.5286 (step 50) -> 0.0666 (step 5050, end of epoch 3) -- 87% reduction, converges cleanly and monotonically",
+    "l_adv_trend": "-1.1652 (step 50) -> -1.9778 (step 5050) -- converges smoothly to the -2.0 cap, matching the thesis's documented capped-loss behavior",
+    "l_pretext_and_l_hinge": "Both stay small throughout (pretext peaks ~0.029, hinge ~0.004) -- perturbation stays well-confined to the forged region, no runaway side effects"
+  },
+
+  "results_full_test_split_N_2246": {
+    "metric_definitions_note": "Same exact formulas as scripts/batch_eval.py / notebooks/colab_batch_eval.ipynb (ESS/PCS/AGP/SRR per demo/app.py), vanilla Grad-CAM only (LayerCAM already shown not to matter).",
+    "baseline_joint_v11": {
+      "f1_clean": 0.2925, "f1_attacked": 0.1179, "pcs": 0.1646, "ess": 0.6082, "agp": 0.0325, "srr": 0.2563
+    },
+    "quick_validation_800img_1epoch_fixed_sign": {
+      "f1_clean": 0.2925, "f1_attacked": 0.1049, "pcs": 0.3104, "ess": 0.7824, "agp": 0.0847, "srr": 0.1072
+    },
+    "full_run_joint_v12_aligned": {
+      "overall": {
+        "f1_clean": 0.2924, "f1_attacked": 0.1092, "pcs": 0.2766, "ess": 0.8383, "agp": 0.7606, "srr": 0.0959
+      },
+      "by_forgery_type": {
+        "copy-move":  { "n": 1321, "f1_clean": 0.2144, "f1_attacked": 0.0870, "pcs": 0.2983, "ess": 0.8463, "agp": 0.7643, "srr": 0.1064 },
+        "removal":    { "n": 491,  "f1_clean": 0.0976, "f1_attacked": 0.0353, "pcs": 0.2624, "ess": 0.8286, "agp": 0.7739, "srr": 0.1087 },
+        "splicing":   { "n": 434,  "f1_clean": 0.7500, "f1_attacked": 0.2602, "pcs": 0.2266, "ess": 0.8250, "agp": 0.7341, "srr": 0.0492 }
+      },
+      "by_source": {
+        "casia2":             { "n": 1246, "f1_clean": 0.4511, "f1_attacked": 0.1624, "pcs": 0.2798, "ess": 0.8461, "agp": 0.7536, "srr": 0.0837 },
+        "defacto_copymove":   { "n": 509,  "f1_clean": 0.0919, "f1_attacked": 0.0501, "pcs": 0.2824, "ess": 0.8288, "agp": 0.7648, "srr": 0.1132 },
+        "defacto_inpainting": { "n": 491,  "f1_clean": 0.0976, "f1_attacked": 0.0353, "pcs": 0.2624, "ess": 0.8286, "agp": 0.7739, "srr": 0.1087 }
+      }
+    }
+  },
+
+  "key_finding": "Full training (3 epochs, full 6,735-image train split, A100 + real batching) drove the alignment loss to near-complete convergence (cosine similarity ~0.93 between attention-shift and perturbation maps), which translated directly into a 23x improvement in pixel-level attribution precision (AGP: 3.25% -> 76.06%, moving from the 'Low' to the 'High' precision band by the thesis's own rating scale) and a jump in overall explainability fidelity (ESS: 60.82% -> 83.83%, 'Good' to 'Excellent Fidelity'). Unlike the earlier (buggy-sign) attempts, this did not cost attack potency -- F1(attacked) is essentially unchanged or very slightly improved (11.79% -> 10.92%) versus the original unmodified Concealer. The improvement holds consistently across every forgery type and data source, not just one subgroup.",
+
+  "honest_cost": {
+    "metric": "SRR (suppression recovery rate)",
+    "change": "25.63% (baseline) -> 9.59% (full run) -- a real, repeatable drop, confirmed across all three training attempts (including both sign-bug runs), not noise.",
+    "interpretation": "Better internal consistency between the attack's perturbation and the detector's attention shift (what AGP/PCS/ESS reward) is not the same thing as alignment with the ground-truth forged region, which is what the suppression defense actually needs to recover lost accuracy. This is a legitimate open question for follow-up work, not a flaw to hide -- the alignment loss optimizes a self-referential signal (attack vs. attention), with no explicit term tying that signal back to the true forgery mask."
+  },
+
+  "srr_regression_root_cause_investigation": {
+    "purpose": "Directly test the honest_cost hypothesis instead of leaving it as speculation: does the aligned (v12) Concealer's attention-shift map overlap the GROUND-TRUTH forged region worse than baseline (v11), and is the region it flags for suppression smaller?",
+    "method": "notebooks/colab_retrain_concealer_alignment.ipynb, cell labeled 'SRR investigation (ground-truth overlap, baseline vs aligned)'. For each of the 2,246 test images: computed dH = |H_after - H_before| for both the frozen joint_v11_checkpoint.pt (baseline) and the already-in-memory trained joint_v12_aligned_checkpoint.pt (aligned) Concealers. Measured (1) IoU between Otsu(dH) and the true ground-truth forgery mask (not the perturbation -- this is new, distinct from AGP which compares against the perturbation), (2) fraction of image pixels in the top-20th-percentile of dH (i.e. how much of the image the suppression defense flags), (3) F1_attacked, (4) F1_suppressed.",
+    "results_full_test_split_N_2246": {
+      "baseline_v11":        { "mean_gt_iou": 0.0437, "mean_suppress_region_frac": 0.3752, "mean_f1_attacked": 0.1179, "mean_f1_suppressed": 0.1363 },
+      "aligned_v12_current":  { "mean_gt_iou": 0.0345, "mean_suppress_region_frac": 0.2007, "mean_f1_attacked": 0.1092, "mean_f1_suppressed": 0.1107 }
+    },
+    "finding": "Confirms the honest_cost hypothesis directly. The aligned model's ground-truth IoU is NOT higher (0.0345 vs 0.0437 -- slightly lower) despite AGP rising 23x, because AGP measures agreement between the attention-shift map and the Concealer's OWN perturbation, not agreement with the true forged region. The alignment loss made these two self-referential signals converge on each other (cosine similarity ~0.93) without ever being told where the ground-truth forgery actually is. A visible side effect: the region the suppression defense flags shrank from 37.5% of the image to 20.1% (it became more concentrated, consistent with the AGP/PCS gains), but that smaller region no longer brackets enough of the real perturbation, so the suppression step has less to undo -- F1_suppressed over F1_attacked improves by only +0.0015 for the aligned model versus +0.0184 for baseline, which is the direct mechanical cause of the SRR drop.",
+    "implication_for_future_work": "A ground-truth-tied term (e.g. rewarding IoU or Dice overlap between Otsu(dH) and the known forgery mask, which is already available at train time and already used by L_pretext/L_hinge) would directly address this, rather than relying on the perturbation-vs-attention proxy signal alone. Not yet implemented -- flagged as the concrete next step if SRR recovery is prioritized over moving to the untouched weak-detector-on-DEFACTO problem."
+  },
+
+  "v13_gt_alignment_attempts": {
+    "purpose": "Attempt to fix the SRR regression by adding a 5th loss term (L_gt_align) tying the attention-shift map dH to the ground-truth mask, fine-tuning from v12 (not from scratch). Three quick-validation passes (800 images, 1 epoch each, Colab A100) were run before committing to a full training run.",
+    "attempt_1_cosine_lambda_0.5": {
+      "formula": "L_gt_align = 1 - cosine_similarity(blur(dH), blur(mask)), per-sample",
+      "lambda_gt": 0.5,
+      "training_log": "gt loss essentially flat across 100 optimizer steps (0.8997 -> 0.9011) -- no real learning signal at this weight.",
+      "full_eval_srr": 0.0804,
+      "srr_investigation": { "gt_iou": 0.0399, "suppress_region_frac": 0.2029, "f1_attacked": 0.1044, "f1_suppressed": 0.1045 },
+      "verdict": "No measurable effect -- LAMBDA_GT=0.5 too weak to move the weights against the other four established loss terms."
+    },
+    "attempt_2_cosine_lambda_5.0": {
+      "formula": "Same cosine-similarity formula, 10x the weight.",
+      "lambda_gt": 5.0,
+      "training_log": "gt loss decreased slightly (0.8890 -> 0.8696) -- first sign of real movement.",
+      "full_eval_srr": 0.0676,
+      "srr_investigation": { "gt_iou": 0.0522, "suppress_region_frac": 0.2029, "f1_attacked": 0.0888, "f1_suppressed": 0.0934 },
+      "verdict": "GT IoU (Otsu-threshold overlap with the mask) genuinely improved past both v11 (0.0437) and v12 (0.0399) for the first time. But full-eval SRR dropped further (0.0959 base -> 0.0676), and AGP/ESS both declined more than attempt 1 (agp 0.78->0.69, ess 0.81->0.79). Diagnosed cause: cosine similarity rewards dH's overall SHAPE resembling the mask (and is evaluated here via Otsu threshold), but suppress_eval's actual suppression mechanism selects pixels by a fixed 80th-percentile VALUE threshold, not shape -- so dH can gain Otsu-shape-overlap with the mask while its highest-valued pixels (the ones percentile-thresholding actually selects for suppression) remain elsewhere. The loss term being optimized and the mechanism SRR depends on are not the same thing."
+    },
+    "attempt_3_concentration_loss": {
+      "formula": "L_gt_align_v2 = 1 - sum(dH * mask) / (sum(dH) + eps), per-sample -- rewards the SHARE of dH's total value falling inside the mask, matching percentile-thresholding's actual selection criterion (value, not shape) instead of cosine shape similarity.",
+      "lambda_gt": 2.0,
+      "training_log": "gt loss essentially flat across 150 optimizer steps (0.9554 -> 0.9519) -- even less movement than the cosine version managed at comparable step counts.",
+      "full_eval_srr": 0.0783,
+      "srr_investigation": { "gt_iou": 0.0412, "suppress_region_frac": 0.2029, "f1_attacked": 0.1032, "f1_suppressed": 0.1032 },
+      "verdict": "No meaningful recovery. F1_suppressed == F1_attacked to 4 decimal places -- the suppression step did essentially nothing for this checkpoint."
+    },
+    "attempt_4_step_budget_diagnostic": {
+      "purpose": "Rule out 'the loss just needs more optimizer steps' before concluding the formulation itself is the problem. Same 800-image subset as attempts 1-3, repeated for 10 epochs (1000 optimizer updates vs ~100-150 in the earlier quick-validation attempts) with the v2 (concentration) loss, LAMBDA_GT=2.0. Training-log-only check -- eval/SRR investigation skipped to save GPU time on what was meant as a pure diagnostic.",
+      "training_log_final": "adv=-1.9953 pretext=0.0278 hinge=0.0041 align=0.0659 gt=0.9472",
+      "finding": "align recovered cleanly to ~0.066, essentially matching v12's original converged value -- confirms the optimizer and training loop work correctly in general. gt stayed at 0.9472, statistically unchanged from where it started (~0.95-0.96) despite 10x the optimizer steps. This rules out insufficient training as the explanation.",
+      "root_cause_hypothesis": "L_align has two routes to reduce its loss: reshape dH (hard -- requires a gradient through the frozen Supervisor's double-backward Grad-CAM) or reshape the perturbation to match wherever dH already sits (easy -- pert_map is a direct, first-order function of the Concealer's own output, no frozen network in the path). It likely mostly exploits the easy route. L_gt_align has no equivalent shortcut: the ground-truth mask is fixed, so the only way to reduce that loss is to genuinely alter the frozen Supervisor's attention-shift response -- and the gradient reaching the Concealer through that specific path appears too weak to produce real movement, independent of loss formula, loss weight, or step count tested."
+    },
+    "interim_verdict_after_attempt_4": "After four systematic attempts (two loss formulations -- cosine shape similarity and value-concentration share -- three lambda/step-budget combinations, every run correctly continued from v12), none recovered SRR. Full-eval SRR across all attempts: 0.0804, 0.0676, 0.0783, all below v12's own 0.0959. Discussed with the user why SRR matters: it is one of five headline TRACE metrics (README Sec 2.6.1) and is specifically the metric validating the 'robustness' half of the thesis title (AGP/ESS/PCS validate 'transparency'; SRR validates whether that transparency translates into a working defense) -- not a side metric safe to drop without investigation. User chose to attempt one more, mechanistically different fix before concluding the thread.",
+
+    "attempt_5_preattn_bce": {
+      "purpose": "Attempts 1-4 all operated on dH or H_after AFTER F.relu() is applied inside heatmap_diff_differentiable. F.relu() has zero gradient for any pixel where the raw weighted-CAM sum is already negative -- so a loss comparing the post-relu map to the ground-truth mask can only reshuffle weight within whatever region is already active (wherever L_align already pointed it), never recruit new, currently-inactive mask pixels. This is a more complete root-cause diagnosis than 'weak gradient through the double-backward path' from attempt 4 -- it explains specifically WHERE the gradient dies.",
+      "fix": "heatmap_diff_differentiable (cell 'heatmap diff (differentiable)') now also returns raw_cam_after_full -- the weighted Grad-CAM sum BEFORE F.relu() and BEFORE min-max normalization, interpolated to full resolution. A new loss, compute_gt_preattn_loss, applies BCE_with_logits between this raw (per-sample max-abs-rescaled to a fixed logit range) and the ground-truth mask. BCE_with_logits has a nonzero gradient everywhere, including at currently-negative (inactive) pixels, so it can push them positive if the mask calls for it -- something no post-relu loss could structurally do.",
+      "lambda_gt": 2.0,
+      "quick_validation_800img_1epoch": {
+        "training_log": "gt loss dropped 0.9307 -> 0.8728 over 150 steps -- the first real movement of any gt-alignment variant tried (compare attempt 3's 0.9554 -> 0.9519 over the same step count). adv drifted mildly from -1.92 to -1.86 (attack slightly weaker over this short run, within noise).",
+        "full_eval_srr": 0.0949,
+        "srr_investigation": { "gt_iou": 0.0457, "suppress_region_frac": 0.2068, "f1_attacked": 0.0994, "f1_suppressed": 0.1013 },
+        "note": "First variant where GT IoU exceeded v11's own level (0.0457 vs 0.0437). SRR roughly flat vs v12 (0.0949 vs 0.0959), not a further regression -- passed the quick-validation gate, proceeded to a full run."
+      },
+      "full_run_3_epochs_full_dataset": {
+        "training_log_final": "adv=-1.9378 pretext=0.0389 hinge=0.0072 align=0.0867 gt=0.7033",
+        "full_eval_overall": { "f1_clean": 0.2924, "f1_attacked": 0.0790, "pcs": 0.2820, "ess": 0.7960, "agp": 0.7373, "srr": 0.0437 },
+        "srr_investigation": { "gt_iou": 0.0555, "suppress_region_frac": 0.2000, "f1_attacked": 0.0790, "f1_suppressed": 0.0789 },
+        "finding": "gt continued converging with more steps (0.93 -> 0.70) and GT IoU reached its best value across every variant tried (0.0555, now clearly exceeding both v11 0.0437 and v12 0.0399). But SRR got WORSE, not better (0.0949 -> 0.0437) -- F1_suppressed (0.0789) is now essentially equal to F1_attacked (0.0790), meaning suppression recovered almost nothing. This directly contradicts the premise the whole gt-alignment effort was built on (that better GT-overlap in the attention-shift map would translate into better suppression recovery)."
+      }
+    },
+
+    "cross_attempt_correlation_finding": {
+      "observation": "Tabulating F1_attacked vs full-eval SRR across every checkpoint evaluated in this investigation (v11, v12, and 5 distinct gt-alignment attempts) shows a consistent, monotonic relationship, not noise: v11 (0.1179, 0.2563) -> v12 (0.1049, 0.0959) -> attempt 1 (0.1044, 0.0804) -> attempt 3 (0.1032, 0.0783) -> attempt 5 quick (0.0994, 0.0949) -> attempt 2 (0.0888, 0.0676) -> attempt 5 full (0.0790, 0.0437). Every time F1_attacked drops (attack gets stronger), SRR drops with it, regardless of which loss formula, weight, or how well-aligned the attention-shift map is with the ground truth (GT IoU improved across these same checkpoints while SRR fell).",
+      "mechanistic_explanation": "SRR's denominator is (F1_clean - F1_attacked). A stronger attack widens that denominator, demanding proportionally more absolute recovery for the same SRR score. The suppression defense (suppress_eval) is a FIXED recipe -- blur the top 20%-by-value region via a fixed-radius average pool -- that does not scale its countermeasure to match attack strength. v11 had the best SRR not because its attention-shift map was unusually well-aligned with the ground truth (its GT IoU, 0.0437, was unremarkable and was eventually beaten by multiple later variants) but simply because it was the weakest attack, leaving the most room for a fixed suppression recipe to recover.",
+      "reframing": "This investigation set out to test whether attention-map/ground-truth alignment explains the SRR regression. It does not, on its own -- GT IoU and SRR move in OPPOSITE directions across these checkpoints. The real driver is attack potency (F1_attacked), which happens to fall as a side effect of every gt-alignment loss tried (likely because the added loss terms push the Concealer toward perturbations that provoke a larger detector response, which both sharpens the attention-shift map's informativeness for AGP/GT-IoU purposes AND makes the attack itself more effective). A fixed, non-adaptive suppression defense cannot keep pace with that.",
+      "implication_for_future_work": "A genuinely effective fix would need to scale the suppression defense's strength/aggressiveness to the detected attack severity (e.g. a larger blur radius or a lower percentile threshold when the predicted attack confidence or attention-shift magnitude is high), rather than relying solely on better attention-map localization. This is a substantively different mechanism from anything attempted in this investigation and is flagged as future work rather than attempted here, given five systematic attempts already consumed on the attention-alignment hypothesis."
+    },
+
+    "final_verdict_attention_alignment_hypothesis": "Five systematic attempts (two post-relu loss formulations across three lambda/step-budget combinations, plus one pre-relu BCE formulation that genuinely converged and achieved the best GT IoU of any variant) were unable to recover SRR via Concealer retraining. The investigation revealed WHY: SRR is driven primarily by attack potency (F1_attacked), not by attention-map/ground-truth alignment -- the two move in opposite directions across every checkpoint tested.",
+
+    "adaptive_suppression_investigation": {
+      "purpose": "Tests a different fix entirely: instead of retraining the Concealer to produce a better attention-shift map, scale the SUPPRESSION DEFENSE's strength to detected attack severity, since suppress_eval's fixed 80th-percentile/9x9-blur recipe doesn't adapt regardless of how strong the attack is. No retraining required -- purely an evaluation-time change, tested against v11, v12, and v13 (the pre-relu-BCE checkpoint) without modifying any of them.",
+      "attempt_1_discrete_classifier": {
+        "method": "Reused TRACE's existing spatial_concentration_clf.pkl (already used in demo/app.py to label attacks Clean/Local/Global from attention-shift entropy + mean magnitude). Local kept the default recipe; Global used a more aggressive one (55th percentile, 17x17 blur).",
+        "finding": "Dead end -- the classifier predicted 'Local' for essentially every image across all three checkpoints (2246/2246 for v12 and v13, 2229/2246 for v11). 'Global' was never predicted once. Because this thesis's Concealer is specifically trained (L_pretext/L_hinge) to confine its perturbation inside the forged region, it never produces anything the classifier would call globally diffuse -- so the Local/Global axis carries zero information for this attack family. Delta(adaptive-fixed) was exactly 0.0000 for all three checkpoints, confirming the recipe never actually triggered."
+      },
+      "attempt_2_continuous_severity": {
+        "method": "Replaced the saturated discrete classifier with the continuous mean_mag value (mean attention-shift magnitude) directly. Each image's suppression percentile (80->55) and blur kernel size (9->17) are set by its RANK within that checkpoint's own observed mean_mag distribution (two-pass: collect the distribution, then suppress), not a guessed constant.",
+        "results_full_test_split_N_2246": {
+          "v11":          { "f1_attacked": 0.1179, "f1_suppressed_fixed": 0.1363, "f1_suppressed_adaptive": 0.1583, "delta": 0.0220, "mean_mag_range": [0.0000, 0.4278] },
+          "v12":          { "f1_attacked": 0.1049, "f1_suppressed_fixed": 0.1065, "f1_suppressed_adaptive": 0.1165, "delta": 0.0101, "mean_mag_range": [0.0023, 0.5403] },
+          "v13 (current)":{ "f1_attacked": 0.0790, "f1_suppressed_fixed": 0.0789, "f1_suppressed_adaptive": 0.0948, "delta": 0.0158, "mean_mag_range": [0.0801, 0.5211] }
+        },
+        "finding": "First unambiguous, consistent positive result in the entire SRR investigation -- adaptive suppression improved F1_suppressed for EVERY checkpoint, not just one. Approximate aggregate-derived SRR impact: v11 roughly doubles (~10.5% -> ~23.2%), v12 improves ~7x (~0.9% -> ~6.2%), v13 goes from ~0% (suppression recovered essentially nothing under the fixed recipe) to a genuinely positive ~7.4%. This confirms the cross-attempt correlation finding directly: the bottleneck was the suppression defense's fixed recipe, not the attention-shift map's quality -- scaling the DEFENSE to severity helps regardless of which Concealer checkpoint produced the attack.",
+        "caveat": "These SRR figures are derived from aggregate (pooled) means, not the official per-image-clamped-then-averaged compute_srr formula used for every other number in this project. A follow-up cell plugs suppress_continuous into the real per-image evaluation pipeline to get the directly-comparable, official SRR number.",
+        "implication": "v13 (best AGP ~73%, best ESS) no longer needs to be treated as a worse-SRR tradeoff against v12/v11 -- adaptive suppression narrows that gap substantially without retraining anything. The practical fix for the TRACE pipeline's defense stage is a severity-aware suppression recipe, not further Concealer-side attention-alignment engineering."
+      },
+      "capstone_official_per_image_metrics_adaptive_suppression": {
+        "method": "suppress_continuous plugged into the exact official per-image compute_srr/compute_bdf/compute_pcs/compute_agp pipeline (same formulas as every other number in this project), full N=2246 test split.",
+        "results": {
+          "v11":           { "f1_clean": 0.2924, "f1_attacked": 0.1179, "pcs": 0.1653, "ess": 0.6082, "agp": 0.0325, "srr": 0.3738 },
+          "v12_SUSPECT":    { "f1_clean": 0.2924, "f1_attacked": 0.1049, "pcs": 0.3107, "ess": 0.7823, "agp": 0.0847, "srr": 0.2007 },
+          "v13 (current)":  { "f1_clean": 0.2924, "f1_attacked": 0.0790, "pcs": 0.2820, "ess": 0.7960, "agp": 0.7373, "srr": 0.1328 }
+        },
+        "note": "v12_SUSPECT row is flagged -- see checkpoint_integrity_issue below. v11 and v13 rows are verified and trustworthy. With the OLD fixed suppression recipe, SRR was v11=0.2563, v12_SUSPECT=0.0959, v13=0.0437 -- adaptive suppression roughly doubles or more SRR in every case (v11 0.2563->0.3738, v13 0.0437->0.1328)."
+      }
+    },
+
+    "checkpoint_integrity_issue": {
+      "discovery": "While running the capstone evaluation, 'v12' (loaded fresh from models/joint_v12_aligned_checkpoint.pt on Drive, inside every SRR-investigation and adaptive-suppression cell in this entire document) consistently reproduced F1_attacked~0.1049 and AGP~0.08-0.09 -- matching the early 'quick_validation_800img_1epoch_fixed_sign' checkpoint almost exactly, NOT the claimed full_run_joint_v12_aligned result (F1_attacked=0.1092, AGP=0.7606) that this entire investigation was built on as its reference point.",
+      "verification_steps": [
+        "1. Checked for a second copy of the file at a non-'_current' Drive path -- did not exist, only one joint_v12_aligned_checkpoint.pt exists on this Drive.",
+        "2. Hashed that file (SHA-256: 3e3cfb24ef0671db21bfa1a5b0071c92b29ddb59195ab85e6d2bf5c763160f5e) and compared to the local D:/xai-anti-forensics/models/ copy (saved earlier, documented as 'copied after the successful full training run') -- EXACT MATCH, ruling out 'wrong file on Drive.'",
+        "3. Ran the identical evaluation code that originally produced the '0.7606' result directly on this hash-verified file, N=300 random sample: F1_attacked=0.1152, PCS=0.3145, ESS=0.7938, AGP=0.0873 -- CONFIRMED this exact file does not reproduce the claimed full-run result; it behaves like an early/partially-trained state."
+      ],
+      "conclusion": "The file currently saved as joint_v12_aligned_checkpoint.pt -- despite being verified byte-identical to the copy explicitly saved after the original full training run completed -- does not reproduce the headline AGP=76.06% result. Likely cause: a Google Drive FUSE-mount sync-timing issue (writes to /content/drive/MyDrive/... are not always immediately consistent; a file read or copied shortly after a save can occasionally return a stale cached version) during that original session, rather than the full training itself being invalid.",
+      "why_the_core_finding_still_stands": "v13 (this document's final checkpoint) trains with the identical L_align term, same weight (LAMBDA_ALIGN=2.0), for the same 3 epochs on the full dataset -- and independently reached AGP=0.7373 (verified: hash-recorded SHA-256 2a403a95b2f8be2465db32526fe145e9d1e1966daca6bfe035da9606bdbcd509, reload-from-disk reproduction N=300 gave AGP=0.7275, F1_attacked=0.0856, consistent with the in-memory capstone result within normal sampling variance). This is a second, fully independent confirmation that training with L_align for a full 3-epoch/full-dataset run reliably drives AGP into the 70s -- the METHODOLOGY is not in question, only the specific joint_v12_aligned_checkpoint.pt file.",
+      "resolution_SUPERSEDED": "Originally this section recommended adopting v13 as the sole reference checkpoint since the genuine full-run v12 appeared unrecoverable. That has since changed -- see real_v12_found below. Kept here for the audit trail.",
+      "lesson_for_future_work": "Whenever a checkpoint is saved mid-session and used as a reference point in later sessions or cells, verify it immediately (hash + a small reload-and-reproduce check) rather than trusting the in-session evaluation printout alone -- the save step and the eventual read-back are not guaranteed to be the same bytes on a FUSE-mounted Drive."
+    },
+
+    "real_v12_found": {
+      "discovery": "User located a second, differently-named file: /content/drive/MyDrive/xai-anti-forensics/models/joint_v12_aligned_checkpoint_current.pt (note: non-'_current' FOLDER, but '_current' suffix on the FILENAME itself -- opposite naming pattern from the suspect file, which sat in the '_current' FOLDER under the plain filename). Different size (5,633,157 vs 5,632,837 bytes) and different hash (46c51a071f296b5ac734aded1186a744e4d12c31ddf4a6a61b72bc0a509e7303) from the suspect file -- confirmed genuinely different, not a duplicate.",
+      "verification": "Direct reproduction test, N=300 random sample: F1_attacked=0.1170, PCS=0.2824, ESS=0.8513, AGP=0.7567 -- closely matches the originally-claimed full-run result (F1_attacked=0.1092, PCS=0.2766, ESS=0.8383, AGP=0.7606) within normal sampling variance for a 300-image subset vs the full 2246. CONFIRMED: this is the genuine, correctly-converged full-run v12 checkpoint. The original 'v12' finding (23x AGP improvement, F1 potency preserved) was real and is reproducible -- it had simply been saved under an unexpected filename/folder combination, not lost or corrupted.",
+      "resolution": "Both the local machine and the Colab-side xai-anti-forensics_current/models folder have been corrected: the suspect weak file was renamed (not deleted) to joint_v12_aligned_checkpoint_SUSPECT_unverified.pt in both locations, and this verified real file was copied into the standard joint_v12_aligned_checkpoint.pt filename in both locations (local: D:/xai-anti-forensics/models/, Colab/Drive: xai-anti-forensics_current/models/ and the original xai-anti-forensics/models/ where it was found). Hash 46c51a071f296b5ac734aded1186a744e4d12c31ddf4a6a61b72bc0a509e7303 is now the verified reference for joint_v12_aligned_checkpoint.pt going forward.",
+      "status": "PENDING: a full 2246-image official evaluation of this confirmed-real v12 (replacing the 300-sample estimate above) and a re-run of the adaptive-suppression comparison against it (the earlier adaptive-suppression/SRR-investigation 'v12' rows in this document all tested the WRONG, weak file and should be treated as describing an unidentified early/partial checkpoint, not genuine v12) are the next steps, not yet completed as of this record."
+    },
+
+    "FINAL_RESULTS_three_way_comparison": {
+      "note": "Full N=2246, official per-image formulas (compute_srr/compute_bdf/compute_pcs/compute_agp), real verified v12 (SHA-256 46c51a071f296b5ac734aded1186a744e4d12c31ddf4a6a61b72bc0a509e7303) and verified v13 (SHA-256 2a403a95b2f8be2465db32526fe145e9d1e1966daca6bfe035da9606bdbcd509). This supersedes every earlier 'v12' row in this document labeled SUSPECT or v12_SUSPECT -- those tested an unidentified, weaker checkpoint file.",
+      "results": {
+        "v11_baseline":  { "f1_clean": 0.2924, "f1_attacked": 0.1179, "pcs": 0.1653, "ess": 0.6082, "agp": 0.0325, "srr_old_fixed_suppression": 0.2563, "srr_adaptive_suppression": 0.3738 },
+        "v12_real_verified": { "f1_clean": 0.2924, "f1_attacked": 0.1092, "pcs": 0.2766, "ess": 0.8383, "agp": 0.7606, "srr_old_fixed_suppression": 0.0959, "srr_adaptive_suppression": 0.1761 },
+        "v13_gt_aligned": { "f1_clean": 0.2924, "f1_attacked": 0.0790, "pcs": 0.2820, "ess": 0.7960, "agp": 0.7373, "srr_old_fixed_suppression": 0.0437, "srr_adaptive_suppression": 0.1328 }
+      },
+      "interpretation": "v12 is the stronger result on explainability (best AGP, best ESS) and on defense recovery (best SRR under both suppression recipes among the two aligned checkpoints). v13 trades a modest amount of explainability for a substantially stronger attack (F1_attacked 7.90% vs 10.92% -- lower means more successful evasion) and still shows real recovery under adaptive suppression (3x its own old-recipe number), just not matching v12's. Both are genuine, independently-verified 3-epoch/full-dataset training runs from the same v11 base with the same L_align weight; v13 additionally includes L_gt_preattn. The difference between them is therefore a clean, direct measurement of what adding L_gt_preattn contributes: a stronger, more evasive attack at a modest cost to AGP/ESS/SRR.",
+      "headline_checkpoint_decision": "v12 (joint_v12_aligned_checkpoint.pt, SHA-256 46c51a07...) is adopted as the thesis's headline/primary checkpoint -- best explainability and best defense recovery, representing the core claimed contribution (attention-alignment training dramatically improves AGP/ESS while preserving strong attack potency, and adaptive suppression nearly doubles its SRR). v13 is retained and reported as a secondary ablation result, demonstrating the attack-potency/recoverability trade-off introduced by the additional ground-truth-alignment loss term -- a legitimate, informative finding in its own right, not a failed experiment."
+    },
+
+    "checkpoint_files_final_state": {
+      "joint_v11_checkpoint.pt": "Original, untouched baseline Concealer. Never modified.",
+      "joint_v12_aligned_checkpoint.pt": "HEADLINE checkpoint. Verified real full-run result (SHA-256 46c51a071f296b5ac734aded1186a744e4d12c31ddf4a6a61b72bc0a509e7303). Present on local machine (D:/xai-anti-forensics/models/) and on Drive at both xai-anti-forensics/models/ (original location, filename joint_v12_aligned_checkpoint_current.pt) and xai-anti-forensics_current/models/ (corrected, standard filename).",
+      "joint_v12_aligned_checkpoint_SUSPECT_unverified.pt": "The weaker, unidentified checkpoint that every SRR-investigation/adaptive-suppression cell in this document mistakenly loaded as 'v12' before the real file was found. Renamed, not deleted, kept as an audit trail (SHA-256 3e3cfb24ef0671db21bfa1a5b0071c92b29ddb59195ab85e6d2bf5c763160f5e). Present on local machine and in the xai-anti-forensics_current/models/ Drive folder.",
+      "joint_v13_gt_aligned_checkpoint.pt": "Secondary/ablation checkpoint. Verified (SHA-256 2a403a95b2f8be2465db32526fe145e9d1e1966daca6bfe035da9606bdbcd509). Present on local machine and Drive (xai-anti-forensics_current/models/)."
+    }
+  }
+}

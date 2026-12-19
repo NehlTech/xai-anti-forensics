@@ -22,7 +22,7 @@ Keep this file updated whenever a run is added; last updated 2026-12-14.
 | File | SHA-256 | Role | Status |
 |---|---|---|---|
 | `supervisor_v3_checkpoint.pt` | `15df8695731848125ae6a4452865ec1064281d83fbf251e28ddf1e25c5c1b02e` | original Supervisor (plain BCE, random encoder) | superseded; all thesis benchmark tables used it |
-| `supervisor_v5_balanced_checkpoint.pt` | `edae78236e11f4e38b6b69179c9d5ef9f6e2e0c92b0c3eb413ad3c22c43a80b2` | corrected Supervisor (BCE+Dice, ImageNet encoder, source-balanced) | headline |
+| `supervisor_v5_balanced_checkpoint.pt` | `edae78236e11f4e38b6b69179c9d5ef9f6e2e0c92b0c3eb413ad3c22c43a80b2` | corrected Supervisor (BCE+Dice, ImageNet encoder, source-balanced, 40 epochs, LR 1e-4, batch 16) | headline |
 | `joint_v11_checkpoint.pt` | `aaa810e0413181071716918e5b916aaf8a233c440a65cefd6917166302c6f309` | original Concealer | **retracted as a concealment/confinement result** (full-test: recall inside mask rises, background false alarms 1.6% to 33%, in/out ratio 0.98, same pattern on every image) |
 | `joint_v12_aligned_checkpoint.pt` | `46c51a071f296b5ac734aded1186a744e4d12c31ddf4a6a61b72bc0a509e7303` | v11 + alignment loss | retracted |
 | `joint_v12_aligned_checkpoint_SUSPECT_unverified.pt` | `3e3cfb24ef0671db21bfa1a5b0071c92b29ddb59195ab85e6d2bf5c763160f5e` | stale copy found on Drive | do not use |
@@ -53,12 +53,12 @@ Keep this file updated whenever a run is added; last updated 2026-12-14.
 | `notebooks/colab_defence_footprint_test.ipynb` | mask-swap diagnostic: does the defended Supervisor read the forgery or the Concealer's footprint? Applies the Concealer perturbation in the true region, another image's mask region, the true region shifted away, and random sign noise in another region (overlap with the true region <= 5%); reports recall at the true region and at the perturbed region for the undefended, defended and control models; prints the SHA-256 of the defended and control checkpoints; writes `defence_footprint_test.json` | to run |
 | `notebooks/colab_train_concealer_seed.ipynb` | repeats the full v16 recipe for another seed (stage 1: fresh, LR 3e-4, 10 epochs; stage 2: resume from stage-1 best, LR 1e-4, 10 epochs; same losses/weights/validation rule; seed also changes the 300-image validation split), skips finished stages on rerun, one test evaluation (v5, pre-declared subset, v3 transfer), writes `concealer_seed{S}_p1/p2_*.pt`, `concealer_seed{S}_test_results.json`; last cell aggregates mean and SD over seed 1 (`joint_v16_masked_r2_test_results.json`) and every seed found | done for SEED = 2 and 3 |
 | `notebooks/colab_retrain_concealer_alignment.ipynb` | v12/v13/v14 investigation; `results/nb10_alignment_loss_results.json` | retracted result, kept as the negative-result record |
-| `notebooks/colab_retrain_concealer_multiseed.ipynb` | v11 retrained from 3 seeds | audit |
+| `notebooks/colab_retrain_concealer_multiseed.ipynb` | v11 retrained from 3 seeds (30 epochs, LR 1e-4, batch 4, budget 0.1, against Supervisor v3) | audit |
 | `scripts/diagnose_weak_detector.py` | `results/weak_detector_diagnosis_*` (why v3 failed on DEFACTO) | headline |
 | `notebooks/colab_ablations.ipynb` | ablations, each stage 1 only (seed 1) with one change, one test evaluation: full (reference = `joint_v16_masked_best.pt`), no mask gate (loss-only confinement), no GroupNorm, no false-alarm term, no size penalty, no saturation penalty, budget 0.03 and 0.05; writes `ablation_{arm}_test_results.json` | run (results in section 4) |
 | `notebooks/colab_cross_architecture_transfer.ipynb` | trains three localisers of different design (DeepLabV3+ ResNet-50, SegFormer MiT-B2, FPN EfficientNet-B3) with the target's recipe (ImageNet encoder, BCE+Dice, source-balanced, LR 1e-4, batch 16, 40 epochs, seed 0, final epoch), then shows the same attacked test images to the target and the new localisers: our Concealer (3 seeds, hash-checked), masked BIM and PGD-conceal and global FGSM/BIM built on the target, random noise in the mask as control; writes `localiser_{arch}.pt`, `transfer_results.json` | run on an L4 (results in section 4); the SegFormer run was interrupted at epoch 33 and resumed from its checkpoint |
 | `scripts/make_figures.py` | all paper and thesis figures from `results/*.json` into `figures/paper/` (PDF, PNG, captions); the example figure also needs the v16 and v5 checkpoints in `models/` | current |
-| `demo/app.py` | Gradio demo; currently loads v11 + v3 | needs updating to the new Concealer |
+| `demo/app.py` | Gradio demo, updated 2026-12-18: mask-gated Concealer (`joint_v16_masked_r2_best.pt`, seed 1) + Supervisor v5 + single-pass detector `models/attack_type_detector.pkl` (refit locally from `results/explanation_detector_suppression.json` on the same 674 fit images; reproduces accuracy 0.5545 / macro-F1 0.4751); banner shows mean ESS 0.440 (all 2,246) and 0.892 (772-image subset); the previous demo is kept as `demo/app.BACKUP_pre_update_2026-12-18.py` | current |
 | `paper/` | IEEE paper (`TRACE_IEEE_paper.tex`, `.docx`, `references.bib`) | **must be rewritten** (still describes v11 as confined) |
 
 ## 3b. Map of `original_lab_notebook_cleaned.ipynb` (cell indices, 0-based)
@@ -134,3 +134,8 @@ Design changes from the original detector (state in the thesis): (a) Grad-CAM no
 ## 7. Rule going forward
 
 Every notebook that produces a reported number must (a) set seeds, (b) save its history/results JSON and environment JSON, (c) name its input checkpoints by file, and (d) get a row in sections 3 and 4 of this file before the number is used in the thesis or paper.
+
+
+## Figures for the write-up
+
+- `python scripts/make_figures_thesis.py` and `python scripts/make_method_diagrams.py` draw the figures used in the study (written to `figures/thesis/`).
