@@ -1,0 +1,478 @@
+\documentclass[journal]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage{textcomp}
+\graphicspath{{figures_paper/}}
+
+\begin{document}
+
+\title{TRACE: Region-Confined Concealment of Image Forgeries from Localisers, and What Their Explanations Reveal}
+
+\author{Selina Obiri Kwabea%
+\thanks{S. O. Kwabea is with the Department of Computer Science, Kwame Nkrumah University of Science and Technology (KNUST), Kumasi, Ghana.}%
+\thanks{Code, trained checkpoints and result files are available at \texttt{https://github.com/obirikwabea-byte/TRACE} (folder \texttt{xai-anti-forensics/}).}}
+
+\maketitle
+
+\begin{abstract}
+Learned anti-forensic attacks can stop image forgery localisers from finding tampered regions. They are usually scored by a fall in F1, which also falls when a model marks clean background as forged, and they do not show how the localiser's own attention changes. This paper presents TRACE, a framework that pairs a region-confined attack, called the Concealer, with explanation, attack-type detection, suppression and defence. The Concealer multiplies its output by the forgery mask, so pixels outside the forged region cannot change. On 2,246 test images, it lowers the share of forged pixels found by the target localiser from 0.329 to 0.0144 (mean of three runs), with a background false-alarm area of 0.0075 against 0.0127 on clean images and a PSNR of 46.8 dB. A first design that only penalised outside change in the training loss was not confined, and its F1 fell because the localiser flagged background. Attention-shift metrics are clearly above a permutation control, but the composite explanation score separates real from shuffled pairing only from 0.340 to 0.440. A detector built on Grad-CAM statistics reaches a macro-F1 of 0.475 for three classes. Adversarial fine-tuning raises the share of forged pixels found from 0.019 to 0.901 against the fixed Concealer, but only to 0.001 against an adaptive attacker, and a mask-swap test shows that the defended model learns the attack's footprint. The attack lowers detection on three other localisers by 90.5\%, 54.0\% and 36.9\%.
+\end{abstract}
+
+\begin{IEEEkeywords}
+image forgery localisation, anti-forensics, adversarial attack, Grad-CAM, explainable AI, permutation control, adversarial fine-tuning
+\end{IEEEkeywords}
+
+\section{Introduction}
+\IEEEPARstart{D}{igital} images are used as evidence in journalism, courts and insurance claims. Forgery localisation models mark the pixels of an image that were spliced, copied within the image or removed, and their output can decide whether a picture is trusted \cite{verdoliva2020media}. Therefore, it is important to know whether an attacker can hide a forged region from such a model, how the model's own explanation changes when this happens, and what a defender can recover.
+
+Earlier work covers each part of this question separately. Localisation models such as ManTra-Net \cite{wu2019mantranet}, SPAN \cite{hu2020span}, PSCC-Net \cite{liu2022pscc}, MVSS-Net \cite{dong2022mvss}, CAT-Net \cite{kwon2021catnet} and TruFor \cite{guillaro2023trufor} find tampered regions with growing accuracy. General adversarial attacks such as FGSM \cite{goodfellow2015fgsm}, BIM \cite{kurakin2017bim} and MIM \cite{dong2018mim} change a whole image to fool a classifier. For example, Zhuo et al. \cite{zhuo2025sear} built SEAR, a learned attack that confines its change to the tampered region and lowers the F1 of forgery localisers while staying hard to see. Peng et al. \cite{forensicssam2025} built ForensicsSAM, a localiser based on a foundation model that is trained to resist adversarial attacks. Grad-CAM \cite{selvaraju2017gradcam} and related methods explain what a network looks at, and Adebayo et al. \cite{adebayo2018sanity} showed that an explanation can look plausible while ignoring the image it explains. However, these studies did not separate hiding a forgery from raising false alarms, did not show how the localiser's attention moves under a confined attack, and did not test whether an explanation-based detector or a defence holds against an attacker who adapts.
+
+This study aims to fill this gap. Specifically, we build a confined attack, score it by the share of forged pixels still found and by the false-alarm area, explain it with Grad-CAM, and test detection, suppression and defence against controls. First, we compare two ways of confining the change. Second, we test whether attention-shift measures carry per-image information by pairing each image with another image's data. Finally, we ask what detection and defence can recover, including against an adaptive attacker.
+
+The present study contributes to anti-forensics and to the evaluation of explanations in four ways. First, it shows that confinement through a training loss alone does not hide forgeries, and that confinement built into the architecture does. Second, it gives a confined attack that lowers detection on the target localiser and on three other localisers, and compares it with global attacks, masked attacks and a per-image optimisation attack. Third, it measures how far explanation supports detection and suppression, with a permutation control that shows which measures carry real information. Finally, it shows that adversarial fine-tuning recovers detection against a fixed attack but not against an adaptive one, and explains why. These results help forensic tool builders judge what an explanation-based defence can and cannot do.
+
+The rest of the paper is organised as follows. Section~II reviews related work. Section~III describes the method. Section~IV gives the experimental setup. Section~V reports the results. Sections~VI to VIII give the discussion, the limitations and the conclusion.
+
+\section{Related Work}
+\subsection{Forgery localisation}
+Early learned localisers used constrained convolutional features \cite{bayar2018constrained} and anomaly features \cite{wu2019mantranet}. Later models added spatial attention \cite{hu2020span}, multi-scale supervision \cite{liu2022pscc,dong2022mvss}, compression cues \cite{kwon2021catnet} and transformer or foundation-model components \cite{wang2022objectformer,kirillov2023sam,guillaro2023trufor,niloy2023cflnet,guo2023hifinet}. Verdoliva \cite{verdoliva2020media} reviews the field and names generalisation across data as an open problem. SATFL \cite{zhuo2022satfl} trains a localiser with self-adversarial training and a forgery attention module, and is the target of SEAR. Most of this work treats forgery localisation as per-pixel segmentation, which is also how we treat it here. The target localiser in this study is therefore a general segmentation network and not one of the published forensic architectures.
+
+\subsection{Adversarial and anti-forensic attacks}
+FGSM \cite{goodfellow2015fgsm}, BIM \cite{kurakin2017bim}, MIM \cite{dong2018mim} and the Carlini and Wagner attack \cite{carlini2017towards} change a whole image under a norm bound. These attacks were designed for classifiers, and on a localiser they can lower F1 by making the model mark background as forged. SEAR \cite{zhuo2025sear} trains a concealer network against a supervisor localiser, with a self-supervised term that keeps the perturbation inside the tampered region, a term that bounds its size and a term that opposes the supervisor. It reports an attack rate, defined as the relative fall in F1, and an F1 on the reversed mask to detect attacks that make the model mark background as forged. It shows residual maps of where the perturbation acts, and it tests whether supplying the forgery map at inference helps the attack. It does not explain how the target model's attention changes.
+
+SEAR confines its perturbation through the training loss. In this study the confinement comes from the architecture instead, and the attacker is assumed to know the forged region. Section~V-B compares the two choices directly.
+
+\subsection{Defences and explanation}
+Adversarial training \cite{madry2018towards}, randomised smoothing \cite{cohen2019certified} and diffusion purification \cite{nie2022diffpure} are the main defence families. ForensicsSAM \cite{forensicssam2025} applies a defence to a foundation-model localiser. Adversarial training ties its protection to the attacks seen during training, which is the limit we test with an adaptive attacker.
+
+Grad-CAM \cite{selvaraju2017gradcam}, Grad-CAM++ \cite{chattopadhay2018gradcampp}, LIME \cite{ribeiro2016lime} and SHAP \cite{lundberg2017shap} explain classifier outputs. Adebayo et al. \cite{adebayo2018sanity} propose randomisation tests to check that an explanation depends on the model and the input. We use the same idea for attention-shift measures, by pairing each image with another image's data.
+
+\section{Method}
+\subsection{Overview}
+Fig.~\ref{fig:pipeline} shows the pipeline. The Concealer produces an attacked image from a forged image and its forgery mask. The target localiser predicts a forgery mask for the clean and the attacked image. Grad-CAM on the localiser's last decoder block gives an attention-shift map. This map feeds the explanation measures, an attack-type detector and a suppression step. A defender can also fine-tune the localiser on attacked images. Fig.~\ref{fig:pipimg} follows one test image through every step.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.85\textwidth]{fig1_overview.pdf}
+\caption{TRACE overview on one test image. Top: the Concealer's output is multiplied by the forgery mask, so only pixels inside the forged region can change, and the Concealer is trained against the frozen target localiser. Bottom: the localiser finds the forgery in the clean image (recall 0.98) and nothing in the attacked image (recall 0.00). Grad-CAM on the two images gives the attention-shift map used for explanation, attack-type detection and suppression.}
+\label{fig:pipeline}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.7\textwidth]{fig_pipeline_images.pdf}
+\caption{One test image passing through the pipeline. The attack changes pixels inside the forged region, the two Grad-CAM passes give the attention-shift map, the detector classifies the attack, and suppression smooths the flagged region before the target localiser predicts again.}
+\label{fig:pipimg}
+\end{figure*}
+
+\subsection{Threat model}
+The attacker wants the target localiser to miss a forged region. The attacker knows the forgery mask $M$, has white-box access to the target localiser while training the Concealer, and may change pixels only inside $M$ by at most $\epsilon$ on images scaled to $[0,1]$. At test time the Concealer needs one forward pass and no access to the localiser.
+
+The defender sees the image under test. A deployable detector may use only that image. A diagnostic detector may also use the clean image. The defender may fine-tune the localiser on attacked images. An adaptive attacker knows the defended model and crafts the attack against it.
+
+\subsection{Data and target localiser}
+We use CASIA v2.0 \cite{dong2013casia} and the copy-move and inpainting subsets of DEFACTO \cite{mahfoudi2019defacto}. Table~\ref{tab:data} gives the composition. The 8,981 images are split into a training set of 6,735 images and a test set of 2,246 images. A validation set of 300 images is taken from the training split with a fixed seed. The test set is used once for each final model, and epochs are chosen on validation data only.
+
+\begin{table}[t]
+\caption{Image sources.}
+\label{tab:data}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Source & All images & Test images & Forgery type \\
+\midrule
+CASIA v2.0 & 4,981 & 1,246 & splicing, copy \\
+DEFACTO copy-move & 2,000 & 509 & copy-move \\
+DEFACTO inpainting & 2,000 & 491 & removal \\
+\midrule
+Total & 8,981 & 2,246 & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The target localiser is a U-Net \cite{ronneberger2015unet} with a ResNet-34 \cite{he2016resnet} encoder initialised from ImageNet, built with the segmentation-models-pytorch library. It outputs logits, and a pixel is called forged when its probability exceeds 0.5. It was trained for 40 epochs with learning rate $10^{-4}$, batch size 16 and source-balanced sampling. The same recipe trained three other localisers used for transfer: DeepLabV3+ \cite{chen2018deeplabv3plus} with a ResNet-50 encoder, SegFormer \cite{xie2021segformer} with a MiT-B2 encoder, and an FPN \cite{lin2017fpn} with an EfficientNet-B3 encoder \cite{tan2019efficientnet}.
+
+\subsection{Mask-gated Concealer}
+The Concealer $G$ is a U-Net with three down blocks (32, 64 and 128 channels), a dilated bridge with rates 2, 4, 8 and 16, and a final $\tanh$ scaled by $\epsilon=0.1$ (Fig.~\ref{fig:arch}). It uses GroupNorm with 8 groups and LeakyReLU with slope 0.1, and its output layer starts with standard deviation $10^{-3}$. For an image $x$ with forgery mask $M$ the attacked image is
+\begin{equation}
+x_{\mathrm{att}} = x + M \odot G(x),
+\label{eq:gate}
+\end{equation}
+where $\odot$ is the element-wise product. By Eq.~\ref{eq:gate}, pixels outside the mask do not change, and the $L_\infty$ change is at most $\epsilon$ on images scaled to $[0,1]$. The budget $\epsilon=0.1$ was fixed before testing.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_concealer_architecture.pdf}
+\caption{Architecture of the mask-gated Concealer. Dashed arrows are skip connections. The output is scaled by 0.1, multiplied by the forgery mask and added to a copy of the input.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Loss and training}
+Let $S$ be the frozen target localiser. The loss has four terms:
+\begin{equation}
+\mathcal{L} = \mathcal{L}_{\mathrm{in}} + w_{\mathrm{out}}\mathcal{L}_{\mathrm{out}} + \lambda_{\mathrm{mag}}\mathcal{L}_{\mathrm{mag}} + \lambda_{\mathrm{sat}}\mathcal{L}_{\mathrm{sat}}.
+\end{equation}
+$\mathcal{L}_{\mathrm{in}}$ is the binary cross-entropy of $S(x_{\mathrm{att}})$ against an all-zero target inside the mask, so the localiser is pushed to say ``not forged''. $\mathcal{L}_{\mathrm{out}}$ is the same measure outside the mask and keeps the background clean. $\mathcal{L}_{\mathrm{mag}}$ penalises the size of the change. $\mathcal{L}_{\mathrm{sat}}=\mathrm{ReLU}(|r|-1.5)^2$, with $r$ the pre-$\tanh$ output, keeps $\tanh$ from saturating. Training uses Adam with gradient clipping at 1.0 and batch size 4. Stage 1 runs 10 epochs at learning rate $3\times10^{-4}$. Stage 2 resumes for 10 epochs at $10^{-4}$ with $\lambda_{\mathrm{sat}}=1.0$. The best epoch has the lowest validation recall with a validation false-alarm area at most 0.01 above the clean value. Three runs used seeds 1, 2 and 3, each with its own validation split.
+
+\subsection{Explanation measures}
+Fig.~\ref{fig:attr} shows the attribution module. Grad-CAM is taken at the last decoder block of $S$. The target score is the sum of the logits over pixels predicted forged, so no ground truth is used. $H_A$ and $H_B$ are the heatmaps for the clean and the attacked image, and the attention shift is $\Delta H=|H_A-H_B|$, scaled to $[0,1]$. We report the following measures. AGP is the IoU of the Otsu-thresholded attention shift and perturbation maps. AF is the Spearman correlation between the change in attention entropy and the blurred perturbation. PCS is $1-\mathrm{JSD}$ between the attention-shift and perturbation distributions. Enrichment is the ratio of mean attention shift inside the forged region to that outside. IoU-GT is the IoU of the thresholded attention shift with the forgery mask. SC is the share of the largest connected component after thresholding and opening. The composite score is
+\begin{equation}
+\mathrm{ESS} = 0.4\,\Delta F1_{\mathrm{norm}} + 0.35\,\mathrm{AF} + 0.25\,\mathrm{SC}.
+\end{equation}
+SRR is the recovery ratio of F1 after suppression.
+
+The permutation control pairs, within blocks of 32 images, each image's attention shift with another image's perturbation and mask. A measure carries per-image information only if the real value is well above the shuffled value \cite{adebayo2018sanity}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_attribution_module.pdf}
+\caption{The attribution module. Grad-CAM at the last decoder block of the target localiser gives a map for the clean image ($H_A$) and one for the attacked image ($H_B$). Their absolute difference is the attention-shift map, from which the spatial entropy and the mean magnitude are taken.}
+\label{fig:attr}
+\end{figure}
+
+\subsection{Attack-type detector and suppression}
+The detector is a logistic regression with feature scaling on two Grad-CAM statistics, the attention entropy and the mean magnitude (Fig.~\ref{fig:detflow}). It separates clean, locally attacked and globally attacked images. Local attacks come from the Concealer and global attacks from whole-image baseline attacks. BIM and MIM are held out of fitting and serve as unseen attacks. The single-pass version uses only the Grad-CAM of the input image, which a defender could deploy. The two-pass version uses the attention shift between the clean and the attacked image and is a diagnostic. Suppression applies average pooling inside the region where $\Delta H$ is at or above its 80th percentile, with a fixed kernel size. The severity-adaptive version sets the percentile (80 down to 55) and the kernel size (9 up to 17) from the image's rank in the batch's distribution of mean attention-shift magnitude. A gated defence applies suppression only when the detector flags an attack (Fig.~\ref{fig:suppflow}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_detector_flow.pdf}
+\caption{Decision flow of the attack-type detector. Spatial entropy and mean magnitude of the attribution map feed a logistic regression. A clean image passes through, and a local or global attack is routed to suppression.}
+\label{fig:detflow}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_suppression_flow.pdf}
+\caption{Detector-gated suppression. A clean classification bypasses suppression. A detected attack is routed through region thresholding, pooling and recombination before the target localiser predicts again.}
+\label{fig:suppflow}
+\end{figure}
+
+\subsection{Adversarial fine-tuning}
+The defender fine-tunes a copy of the target localiser for 8 epochs at learning rate $5\times10^{-5}$ with the Concealer's output applied to 50\% of the training images, a BCE plus Dice loss and source-balanced sampling. A control copy receives the same fine-tuning with no attacked images. The adaptive attacker uses PGD against the defended model. A mask-swap test places the Concealer's perturbation in a region other than the forged one and records which region the defended model flags.
+
+\section{Experimental Setup}
+\textbf{Metrics.} Recall is the share of forged pixels predicted forged. The false-alarm area is the share of background pixels predicted forged. We also report F1, PSNR, the mean absolute change inside and outside the mask, and $L_\infty$. Recall comes with 95\% bootstrap confidence intervals over images. Reporting recall and false-alarm area together matters because a fall in F1 can come from either a hidden forgery or a flagged background.
+
+\textbf{Sets.} We report all 2,246 test images and a subset fixed before the results were seen. The subset holds the 772 images on which the target localiser reached a clean F1 of at least 0.5 (633 CASIA v2.0, 66 copy-move and 73 inpainting). The subset matters because an attack has nothing to hide on an image where the localiser already fails. Every number is labelled with its set.
+
+\textbf{Baselines.} Global FGSM, BIM and MIM use $\epsilon=0.03$. Masked FGSM, BIM and MIM apply the same attacks inside the forgery mask with $\epsilon=0.03$ and $\epsilon=0.10$. PGD-conceal optimises the change for each image inside the mask with 40 steps and $\epsilon=0.10$. The loss-constrained design is a Concealer whose confinement comes only from penalties in the training loss, without the gate in Eq.~\ref{eq:gate}.
+
+\textbf{Controls.} Random noise of the same size inside the mask separates the effect of the attack from the effect of any change. A no-attack fine-tuned copy separates the effect of adversarial fine-tuning from the effect of more training. The permutation control checks the explanation measures.
+
+\textbf{Settings.} Table~\ref{tab:config} lists the settings of every trained model.
+
+\begin{table}[t]
+\caption{Settings of the trained models.}
+\label{tab:config}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lp{2.2in}@{}}
+\toprule
+Model & Settings \\
+\midrule
+Target localiser & U-Net, ResNet-34 encoder (ImageNet), 40 epochs, learning rate $10^{-4}$, batch 16, source-balanced sampling, threshold 0.5 \\
+Other localisers & Same recipe: DeepLabV3+ (ResNet-50), SegFormer (MiT-B2), FPN (EfficientNet-B3) \\
+Concealer & U-Net 32/64/128 channels, dilated bridge 2/4/8/16, GroupNorm 8, LeakyReLU 0.1, $\epsilon=0.1$ \\
+Concealer training & Adam, clip 1.0, batch 4; stage 1 10 epochs at $3\times10^{-4}$; stage 2 10 epochs at $10^{-4}$, $\lambda_{\mathrm{sat}}=1.0$; seeds 1, 2, 3 \\
+Validation & 300 images from the training split; best epoch by lowest recall with false alarms within 0.01 of clean \\
+Detector & Logistic regression, standardised entropy and mean; fitted on 674 test images, scored on 1,572 \\
+Suppression & Average pooling above the 80th percentile of $\Delta H$; adaptive 80 to 55 percentile, kernel 9 to 17 \\
+Adversarial fine-tuning & 8 epochs, learning rate $5\times10^{-5}$, 50\% attacked images, BCE plus Dice, source-balanced \\
+Adaptive attack & PGD, 40 steps, $\epsilon=0.10$, inside the mask \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Environment.} Training used Colab A100 and L4 GPUs. Library versions, seeds and GPU types are recorded in the environment files of the repository.
+
+\section{Results}
+\subsection{Attack on the target localiser}
+On the clean test set, the target localiser has recall 0.329, false-alarm area 0.0127 and F1 0.322. Table~\ref{tab:seeds} gives the three runs. After the attack the recall is $0.0144\pm0.0040$, the false-alarm area is $0.0075\pm0.0010$ and the PSNR is $46.76\pm0.21$ dB. The change outside the mask is exactly zero. On the 772-image subset the clean recall is 0.874 and the recall after the attack is $0.0333\pm0.0096$. The correlation between the perturbations of different images is 0.202, 0.292 and 0.547 for the three seeds, so the perturbation depends on the image.
+
+Fig.~\ref{fig:attex} shows three images on which the target localiser first found the forgery. It finds 0.98 to 0.99 of the forged pixels in the original and 0.00 after the attack, and the two images look the same. Fig.~\ref{fig:examples} shows the amplified pixel change, which is zero outside the forged region. Fig.~\ref{fig:grid} shows six images drawn at random, two from each source, after skipping forged regions smaller than 400 pixels. The localiser found the forged region in two of the six images before the attack (0.98 and 0.91) and in none after it. On the other four it found none of the forged pixels to begin with, so the attack has nothing to hide there.
+
+\begin{table}[t]
+\caption{Attack on the target localiser, 2,246 test images. Clean recall is 0.329 and clean false-alarm area is 0.0127.}
+\label{tab:seeds}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Seed & Recall & False alarms & F1 & PSNR (dB) \\
+\midrule
+1 & 0.0188 & 0.0075 & 0.0178 & 46.56 \\
+2 & 0.0133 & 0.0085 & 0.0122 & 46.98 \\
+3 & 0.0110 & 0.0065 & 0.0110 & 46.72 \\
+Mean & 0.0144 & 0.0075 & & 46.76 \\
+SD & 0.0040 & 0.0010 & & 0.21 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_attack_example.pdf}
+\caption{Effect of the attack on three test images. The target localiser finds 0.98 to 0.99 of the forged pixels in the original image and 0.00 after the Concealer changes pixels inside the forged region.}
+\label{fig:attex}
+\end{figure}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{fig2_examples.pdf}
+\caption{Test-set examples. Columns: forged image, true forgery mask, the target localiser's prediction on the clean image, attacked image, pixel change amplified 8 times (grey means no change), and prediction after the attack.}
+\label{fig:examples}
+\end{figure*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_qualitative_grid.pdf}
+\caption{Six test images drawn at random, two from each source. The number on each prediction is the share of forged pixels found. The attention-shift map is strong where the localiser had found the forgery and weak or empty elsewhere.}
+\label{fig:grid}
+\end{figure}
+
+\subsection{Why the loss alone does not confine the change}
+The loss-constrained design was trained first. It penalised change outside the forged region through the loss, without the gate. Its perturbation was one fixed pattern for all images, and its change outside the mask was about equal to its change inside, with a ratio of 0.98. On the target localiser, the recall moved from 0.329 to 0.333 and the false-alarm area rose from 0.013 to 0.126. This design lowered F1 because the localiser began to flag background, and it did not hide forgeries (Fig.~\ref{fig:rejected}). The ablation without the gate in Section~V-H gives the same pattern. On the 772-image subset, this design gives ESS 0.510, AGP 0.027 and recall 0.873 to 0.760, against recall 0.874 to 0.044 for the mask-gated Concealer.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.8\columnwidth]{paper_rejected_design.pdf}
+\caption{Why the loss-constrained design was rejected, on the target localiser and 2,246 test images. After its attack the localiser finds slightly more of the forged region and flags far more background, so its F1 drop came from false alarms. The mask-gated Concealer (seed 1) hides the forgery without them.}
+\label{fig:rejected}
+\end{figure}
+
+\subsection{Comparison with other attacks}
+Table~\ref{tab:fair} compares attacks on the 2,246 test images. Global BIM, MIM and FGSM leave a recall of 0.138, 0.127 and 0.140. Global BIM and MIM raise the false-alarm area to 0.426 and 0.345, so most of their F1 drop comes from flagged background. Masked BIM at $\epsilon=0.10$ leaves a recall of 0.094. PGD-conceal leaves a recall of 0.003, which is lower than the Concealer's 0.019, but it takes 0.176 s per image against 0.005 s, which is 35 times slower, and its PSNR is 42.6 dB against 46.6 dB. The Concealer has a larger $L_\infty$ (0.098) than the global baselines (0.03) but a much smaller mean absolute change over the whole image, 0.0014 against 0.0294, 0.0121 and 0.0237 for FGSM, BIM and MIM. Both facts hold: the Concealer changes few pixels by a larger amount, and the global attacks change every pixel by a smaller amount.
+
+\begin{table}[t]
+\caption{Attack comparison against the target localiser, 2,246 test images. Clean recall 0.329, clean false alarms 0.0127.}
+\label{tab:fair}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Attack & Recall & False alarms & PSNR (dB) \\
+\midrule
+Concealer (seed 1) & 0.019 & 0.0075 & 46.6 \\
+Global FGSM & 0.140 & 0.053 & 30.6 \\
+Global BIM & 0.138 & 0.426 & 36.4 \\
+Global MIM & 0.127 & 0.345 & 31.9 \\
+Masked BIM ($\epsilon=0.10$) & 0.094 & 0.0295 & 47.0 \\
+PGD-conceal ($\epsilon=0.10$) & 0.003 & 0.0013 & 42.6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig3_attack_comparison.pdf}
+\caption{Attack comparison on 2246 test images against the target localiser. Lower is a stronger attack and further left means fewer false alarms; bars are bootstrap 95\% confidence intervals on recall. Global BIM and MIM lower F1 mainly by flagging background as forged.}
+\label{fig:attacks}
+\end{figure}
+
+\subsection{Explanation measures and the permutation control}
+Table~\ref{tab:expl} gives each measure with real and with shuffled pairing on the 2,246 test images. Each individual measure is well above its shuffled value. For example, AGP is 0.148 against 0.0057 and enrichment is 20.95 against 0.78. ESS is 0.440 against 0.340, a ratio of 1.29, because much of ESS does not depend on the pairing (Fig.~\ref{fig:perm}). On the 772-image subset, ESS is 0.892 (95\% interval 0.884 to 0.901) against 0.625 shuffled, with AF 0.798, SC 0.929 and AGP 0.396. The value 0.892 is for that subset and 0.440 is for all images. The two numbers differ because the subset keeps only the images on which the localiser first found the forgery.
+
+\begin{table}[t]
+\caption{Explanation measures, 2,246 test images, real and shuffled pairing.}
+\label{tab:expl}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Measure & Real & Shuffled \\
+\midrule
+AGP & 0.148 & 0.0057 \\
+AF & 0.303 & 0.018 \\
+PCS & 0.338 & 0.059 \\
+Enrichment & 20.95 & 0.78 \\
+IoU-GT & 0.266 & 0.009 \\
+ESS & 0.440 & 0.340 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig4_permutation_control.pdf}
+\caption{Permutation control on 2246 test images: each attention-shift map is paired with its own perturbation and mask (real) or with another image's (shuffled). A metric measures per-image correspondence only if real is well above shuffled. ESS separates weakly because most of it does not depend on the pairing. The dotted line marks chance.}
+\label{fig:perm}
+\end{figure}
+
+\subsection{Attack-type detector and suppression}
+The detector was fitted on 674 test images (30\%) and scored on the other 1,572 (70\%), split by image. Table~\ref{tab:det} gives the single-pass three-class results. Accuracy is 0.554 and macro-F1 is 0.475. The recall is 0.063 for clean, 0.713 for local and 0.887 for global attacks, so the detector almost never recognises a clean image. Entropy alone gives the best macro-F1, 0.511, and magnitude alone gives 0.424, so joining the two features brings no gain in macro-F1. Local-attack F1 is 0.610 for entropy alone, 0.632 for magnitude alone and 0.646 for both.
+
+Global BIM and MIM, which were not used to fit the detector, are called an attack in 0.361 and 0.511 of cases by the single-pass detector. The two-pass local-versus-global detector has accuracy 0.631 and macro-F1 0.613, with F1 0.697 for local and 0.528 for global attacks. It calls BIM global in 0.880 and MIM global in 0.777 of cases. Grad-CAM is empty on 31\% of clean images and 56\% of attacked images, which limits what any detector built on it can do.
+
+Suppression recovers a fraction 0.102 of the F1 lost when the strength is fixed and 0.076 when it is severity-adaptive. The adaptive version is therefore worse. A gated defence flags 93.7\% of clean images, so the gate does not protect clean inputs.
+
+\begin{table}[t]
+\caption{Single-pass attack-type detector, 1,572 held-out test images.}
+\label{tab:det}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Class & Precision & Recall & F1 \\
+\midrule
+Clean & 0.458 & 0.063 & 0.111 \\
+Local attack & 0.591 & 0.713 & 0.646 \\
+Global attack & 0.536 & 0.887 & 0.668 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Adversarial fine-tuning}
+Table~\ref{tab:def} gives the defence results. Against the fixed Concealer, the recall rises from 0.019 for the undefended model to 0.901 for the defended model, while the no-attack control stays at 0.012. The clean F1 falls from 0.322 to 0.292, and to 0.276 for the control. On the 772-image subset the recall against the fixed Concealer rises from 0.044 to 0.973, against 0.030 for the control, and the clean recall falls from 0.874 to 0.743, against 0.715 for the control. Against an adaptive PGD attack on the defended model, the recall is 0.001.
+
+The defence gives no gain against the global attacks. Recall against FGSM, BIM and MIM is 0.130, 0.132 and 0.127 for the defended model, against 0.141, 0.133 and 0.127 for the undefended model. Against masked BIM at $\epsilon=0.10$ it is 0.102 against 0.097. PGD-conceal crafted against the undefended model is partly recovered, from 0.002 to 0.059. The baseline values in Table~\ref{tab:def} differ slightly from Table~\ref{tab:fair}, which comes from a separate run.
+
+\begin{table}[t]
+\caption{Adversarial fine-tuning, recall on 2,246 test images.}
+\label{tab:def}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Input or attack & Undefended & Defended & Control \\
+\midrule
+Clean & 0.329 & 0.295 & 0.270 \\
+Concealer (fixed) & 0.019 & 0.901 & 0.012 \\
+Global FGSM & 0.141 & 0.130 & 0.116 \\
+Global BIM & 0.133 & 0.132 & 0.132 \\
+Global MIM & 0.127 & 0.127 & 0.126 \\
+Masked BIM ($\epsilon=0.10$) & 0.097 & 0.102 & 0.085 \\
+PGD-conceal (vs undefended) & 0.002 & 0.059 & 0.013 \\
+PGD-conceal (adaptive) & & 0.001 & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The mask-swap test explains this. When the perturbation is placed in another image's forged region, the defended model flags the perturbed region in 83.6\% of cases and the true forgery in 21.8\% (clean 29.5\%). With a shifted perturbation these figures are 81.4\% and 20.6\%. Random noise of the same size is flagged in 4.7\% of cases. The undefended and control models do not follow the perturbation. The defended model has learned to recognise the footprint of this attack and not the forgery (Fig.~\ref{fig:def}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig5_defence.pdf}
+\caption{Adversarial fine-tuning. (a) When the Concealer's perturbation is placed in the wrong region, the defended model flags that region rather than the real forgery; undefended and no-attack control models do not. (b) Detection recovers only against the fixed Concealer and collapses against an attack crafted against the defended model (adaptive PGD is evaluated on the defended model only).}
+\label{fig:def}
+\end{figure}
+
+\subsection{Transfer to other localisers}
+Table~\ref{tab:transfer} gives the relative fall in recall on three localisers that took no part in building the attack, against each model's own clean recall. The Concealer lowers recall by 90.5\% on DeepLabV3+, 54.0\% on SegFormer and 36.9\% on the FPN model, against 13.0\%, 14.5\% and 18.5\% for random noise of the same size inside the mask. Among attacks confined to the forged region, it transfers best. Masked BIM gives 32.9\%, 19.2\% and 19.3\%, and PGD-conceal gives 6.3\%, 9.4\% and 3.1\%. Global FGSM and BIM transfer well, but they change the whole image. On SegFormer the false-alarm area after the Concealer is 0.0377 against 0.0184 clean. The drop is 57.0, 52.2 and 52.7\% on SegFormer and 41.4, 32.8 and 36.6\% on the FPN model for the three seeds, so the partial transfer appears in every seed.
+
+\begin{table}[t]
+\caption{Relative fall in recall (\%) on each localiser. The Concealer row is the mean of three seeds.}
+\label{tab:transfer}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Attack & Target & DeepLabV3+ & SegFormer & FPN \\
+\midrule
+Concealer & 95.6 & 90.5 & 54.0 & 36.9 \\
+Masked BIM & 71.5 & 32.9 & 19.2 & 19.3 \\
+PGD-conceal & 99.1 & 6.3 & 9.4 & 3.1 \\
+Global FGSM & 57.4 & 77.2 & 68.2 & 74.0 \\
+Global BIM & 57.9 & 84.9 & 58.9 & 65.3 \\
+Random noise in mask & 4.5 & 13.0 & 14.5 & 18.5 \\
+\midrule
+Clean F1 & 0.322 & 0.361 & 0.484 & 0.457 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig8_transfer.pdf}
+\caption{Transfer to other localisers. Every attack was built using only the target. Bars show the drop in the share of the forged region detected, relative to each localiser's clean figure; error bars for our attack span the three seeds. Among attacks confined to the forged region, ours transfers best; global attacks transfer well but alter the whole image.}
+\label{fig:transfer}
+\end{figure}
+
+\subsection{Ablations}
+Table~\ref{tab:abl} gives ablations trained for stage 1 only, with one seed. Removing the gate gives a change outside the mask of 0.00471, close to the change inside of 0.00506, which repeats the finding of Section~V-B. Removing the saturation penalty raises the recall to 0.1161 and removing GroupNorm raises it to 0.0567, so both matter for attack strength. Removing the false-alarm term has no measurable effect. Removing the size penalty leaves the recall at 0.0218 but lowers the PSNR to 43.6 dB. Lowering $\epsilon$ to 0.05 changes the recall from 0.0264 to 0.0274 and raises the PSNR from 46.3 to 49.6 dB, and $\epsilon=0.03$ gives a recall of 0.0378 and 52.4 dB. The budget can therefore be reduced with little loss of strength. The headline $\epsilon=0.1$ was fixed in advance and was not tuned on the test set.
+
+\begin{table}[t]
+\caption{Ablations, stage 1 only, seed 1, 2,246 test images.}
+\label{tab:abl}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Arm & Recall & FA & Out & In & PSNR \\
+\midrule
+Full & 0.0264 & 0.0082 & 0 & 0.0305 & 46.3 \\
+No mask gate & 0.0119 & 0.0013 & 0.00471 & 0.00506 & 37.3 \\
+No GroupNorm & 0.0567 & 0.0089 & 0 & 0.0527 & 42.4 \\
+No false-alarm term & 0.0231 & 0.0092 & 0 & 0.0321 & 46.0 \\
+No size penalty & 0.0218 & 0.0069 & 0 & 0.0438 & 43.6 \\
+No saturation penalty & 0.1161 & 0.0062 & 0 & 0.0660 & 40.5 \\
+$\epsilon=0.05$ & 0.0274 & 0.0104 & 0 & 0.0223 & 49.6 \\
+$\epsilon=0.03$ & 0.0378 & 0.0121 & 0 & 0.0166 & 52.4 \\
+\bottomrule
+\end{tabular}
+
+\vspace{2pt}
+\footnotesize FA: false-alarm area. Out and In: mean change outside and inside the mask.
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig7_ablations.pdf}
+\caption{Ablations, each trained for stage 1 only with one change (single seed) and scored on the full test set. (a) Detection of the forged region against PSNR; the star is the full model. Removing the saturation penalty or GroupNorm weakens the attack; the budget can be reduced with little loss of strength. (b) Without the mask gate, change appears outside the forged region (by construction it is exactly zero otherwise).}
+\label{fig:abl}
+\end{figure}
+
+\subsection{Seeds}
+Three seeds were trained, each with its own validation split (Table~\ref{tab:seeds} and Fig.~\ref{fig:seeds}). The standard deviation of the recall after the attack is 0.0040, and every seed stays below 0.02. The validation curves differ in shape, since the three seeds use different validation images, but the final test recall and false-alarm area stay close to each other.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig6_seeds_training.pdf}
+\caption{Reproducibility over three seeds. Left: validation recall by epoch (each seed also uses a different validation split). Right: test-set recall and false alarms of each seed's final model; the line is the mean.}
+\label{fig:seeds}
+\end{figure}
+
+\section{Discussion}
+\subsection{Where confinement comes from}
+A loss that penalises outside change gave one fixed pattern with the same size inside and outside the mask, and the localiser answered with false alarms. Multiplying the output by the mask makes change outside the forged region impossible. The ablation without the gate shows the same pattern on its own, with a change outside the mask of 0.00471 against 0.00506 inside. This result is for one loss design and one family of localisers. It does not show that no loss can confine a perturbation. It shows that the loss we tried did not, and that the gate does.
+
+\subsection{How attacks are scored}
+A fall in F1 mixes two effects, a hidden forgery and a flagged background. Global BIM and MIM show the second effect clearly, with false-alarm areas of 0.426 and 0.345. Their recall of 0.138 and 0.127 is far above the Concealer's 0.019. Reporting recall and false-alarm area together separates the two effects, and the Concealer is the only attack in Table~\ref{tab:fair}, apart from PGD-conceal, that lowers recall while keeping the false-alarm area at or below the clean level.
+
+\subsection{What the explanation measures show}
+The individual attention-shift measures are far above the permutation control, so they carry information about each image. ESS does not: it moves only from 0.340 to 0.440, because most of it does not depend on the pairing. ESS therefore cannot serve alone as evidence of explanation quality, and it needs the control. The subset value of 0.892 shows that the explanation is strong where the localiser first found the forgery. It does not show that the explanation is strong on every image.
+
+\subsection{What a defender can recover}
+Adversarial fine-tuning reaches a recall of 0.901 against the fixed attack, and the mask-swap test shows that the model follows the perturbation. The adaptive attacker brings the recall to 0.001. Detection and suppression built on Grad-CAM statistics were weak in our tests, partly because Grad-CAM is empty on many images. The attack and the defence therefore stand in an uneven position. The attacker needs one forward pass, and the defender recovers detection only against the attack it has already seen.
+
+\subsection{Implications for forensic practice}
+Three practices follow from these results. A forensic tool should be scored on recall and false-alarm area, and not on F1 alone. A defence should be tested against an attacker who knows the defence, since a fixed attack gave a recall of 0.901 and an adaptive one gave 0.001. A custom explanation score should be checked with a permutation control before it is used as evidence.
+
+\section{Limitations}
+The study uses one dataset family (CASIA v2.0 and two DEFACTO subsets) and one target localiser for training the attack. The Concealer needs the forgery mask, so the attacker knows where the forgery is. The $L_\infty$ budget of 0.1 is larger than the 0.03 of the global baselines. Transfer to SegFormer and the FPN model is partial. The detector and the suppression step are weak. Adversarial fine-tuning is defeated by an adaptive attacker. The ablations use one seed. ESS is only weakly validated by the permutation control. The subset results hold only for images on which the localiser worked on the clean image. Third-party forensic tools such as ManTra-Net, SPAN and ForensicsSAM are not part of the evaluation.
+
+\section{Conclusion}
+A mask-gated Concealer lowers the share of forged pixels found by the target localiser from 0.329 to 0.0144, with no change outside the forged region and a PSNR of 46.8 dB. A loss-constrained design did not hide forgeries and lowered F1 through false alarms. Individual attention-shift measures carry per-image information, while the composite ESS separates from the control by only 0.340 to 0.440. Adversarial fine-tuning recovers detection against the fixed attack and not against an adaptive one, because it learns the attack's footprint. Reporting recall and false-alarm area together, and checking every explanation measure against a permutation control, should be standard in work on anti-forensic attacks.
+
+\section*{Reproducibility}
+Code, notebooks, result files and SHA-256 hashes of the checkpoints are in the public repository (folder \texttt{xai-anti-forensics/}). Every result in this paper maps to a notebook and a JSON file. Seeds, library versions and GPU types are recorded in the environment files. The three attack runs use seeds 1, 2 and 3. The SegFormer run was interrupted at epoch 33 and resumed from its saved checkpoint on an L4 GPU. The figures are produced from the result files by the scripts in the repository.
+
+\section*{Ethical Note}
+The Concealer is an attack on forensic tools. We publish it with its defence results and with the finding that adversarial fine-tuning against the fixed attack fails against an adaptive attacker, so that tool builders can test their own systems.
+
+\bibliographystyle{IEEEtran}
+\bibliography{trace}
+
+\end{document}
