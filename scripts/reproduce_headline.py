@@ -8,7 +8,7 @@ code as notebooks/colab_eval_v16_test.ipynb, and compares with results/joint_v16
 Usage:
   python scripts/reproduce_headline.py PATH/TO/processed_dataset.zip [--limit N] [--device cpu|cuda]
 
-Needs the two checkpoints in models/ (see REPRODUCIBILITY.md section 2 for SHA-256 values). The script checks them.
+Needs the two checkpoints in models/. They are not published; retrain them with the notebooks listed in REPRODUCIBILITY.md section 3 and pass --skip-hash-check. The SHA-256 values of the files used for the reported numbers are in REPRODUCIBILITY.md section 2; with those exact files the script reproduces the saved result to four decimals.
 CPU takes about 80 minutes for the full test split. GPU and CPU differ in the last digits, so the check
 passes if every mean is within 0.003 (PSNR within 0.2 dB) of the saved value.
 """
@@ -38,6 +38,7 @@ def main():
     ap.add_argument("zip")
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--device", default="cpu")
+    ap.add_argument("--skip-hash-check", action="store_true", help="use your own retrained checkpoints; numbers then match only within the seed spread")
     a = ap.parse_args()
     dev = torch.device(a.device)
     torch.set_grad_enabled(False)
@@ -46,8 +47,8 @@ def main():
         p = os.path.join(ROOT, "models", name)
         got = sha256(p)
         print(f"{name}: {'OK' if got == want else 'HASH MISMATCH ' + got}")
-        if got != want:
-            sys.exit("checkpoint does not match the one used for the reported numbers")
+        if got != want and not a.skip_hash_check:
+            sys.exit("checkpoint does not match the one used for the reported numbers (use --skip-hash-check for retrained files)")
 
     z = zipfile.ZipFile(a.zip)
     mname = next(n for n in z.namelist() if n.endswith("manifest.json"))

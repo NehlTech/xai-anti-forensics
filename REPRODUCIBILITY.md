@@ -133,7 +133,7 @@ Closed:
 5. Repo hygiene: local-only files (thesis Word and LaTeX files, handover folders, old paper drafts) are hidden with `.git/info/exclude`, not published.
 
 Still open:
-1. **Checkpoints are not downloadable.** They are gitignored and live on Drive and the author's machine. The hashes in section 2 are published. Hosting (GitHub Release, Zenodo or Hugging Face) needs the author's decision; `supervisor_v3` is 294 MB. Checkpoints still on Drive only: the three Concealer seeds, `supervisor_v5_defended_v16.pt`, the control, the transfer localisers, `spatial_concentration_clf_v16.pkl`.
+1. **Checkpoints are not released** (author's decision, 2026-12-19). They are gitignored and live on Drive and the author's machine. The hashes in section 2 are published so the files used can be identified. Others retrain with the notebooks and compare with `--skip-hash-check`. Checkpoints on Drive only: the three Concealer seeds, `supervisor_v5_defended_v16.pt`, the control, the transfer localisers, `spatial_concentration_clf_v16.pkl`.
 2. **The processed dataset zip is not published** (CASIA and DEFACTO licences). A rebuild from the raw data follows the same recipe but may draw a different DEFACTO sample, because the original run used unsorted directory listings and the source file names were not recorded in the manifest.
 3. **Notebooks are stored without outputs** and the lab notebook (`original_lab_notebook_cleaned.ipynb`) is still one chronological 250-cell file for the early (superseded) stages; it was not split into per-stage scripts.
 4. **Training is not bit-for-bit repeatable** (cuDNN not forced deterministic); reruns match within the seed spread.

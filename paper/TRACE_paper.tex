@@ -13,7 +13,7 @@
 
 \author{Selina Obiri Kwabea%
 \thanks{S. O. Kwabea is with the Department of Computer Science, Kwame Nkrumah University of Science and Technology (KNUST), Kumasi, Ghana.}%
-\thanks{Code, trained checkpoints and result files are available at \texttt{https://github.com/obirikwabea-byte/TRACE} (folder \texttt{xai-anti-forensics/}).}}
+\thanks{Code, notebooks, settings and result files are available at \texttt{https://github.com/obirikwabea-byte/TRACE} (folder \texttt{xai-anti-forensics/}).}}
 
 \maketitle
 
@@ -467,7 +467,7 @@ The study uses one dataset family (CASIA v2.0 and two DEFACTO subsets) and one t
 A mask-gated Concealer lowers the share of forged pixels found by the target localiser from 0.329 to 0.0144, with no change outside the forged region and a PSNR of 46.8 dB. A loss-constrained design did not hide forgeries and lowered F1 through false alarms. Individual attention-shift measures carry per-image information, while the composite ESS separates from the control by only 0.340 to 0.440. Adversarial fine-tuning recovers detection against the fixed attack and not against an adaptive one, because it learns the attack's footprint. Reporting recall and false-alarm area together, and checking every explanation measure against a permutation control, should be standard in work on anti-forensic attacks.
 
 \section*{Reproducibility}
-Code, notebooks, result files and SHA-256 hashes of the checkpoints are in the public repository (folder \texttt{xai-anti-forensics/}). Every result in this paper maps to a notebook and a JSON file. Seeds, library versions and GPU types are recorded in the environment files. The three attack runs use seeds 1, 2 and 3. The SegFormer run was interrupted at epoch 33 and resumed from its saved checkpoint on an L4 GPU. The figures are produced from the result files by the scripts in the repository.
+Code, notebooks, settings, result files and SHA-256 hashes of the checkpoints are in the public repository (folder \texttt{xai-anti-forensics/}). The trained checkpoints are not released. Every result in this paper maps to a notebook and a JSON file, and the per-image results for the final test run are saved in the result files. The notebooks retrain every model from the listed seeds and settings, and the dataset split is listed image by image in the repository. Retraining is not bit for bit repeatable, so a rerun matches within the spread between seeds. Seeds, library versions and GPU types are recorded in the environment files. The three attack runs use seeds 1, 2 and 3. The SegFormer run was interrupted at epoch 33 and resumed from its saved checkpoint on an L4 GPU. The figures are produced from the result files by the scripts in the repository.
 
 \section*{Ethical Note}
 The Concealer is an attack on forensic tools. We publish it with its defence results and with the finding that adversarial fine-tuning against the fixed attack fails against an adaptive attacker, so that tool builders can test their own systems.
