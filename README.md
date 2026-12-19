@@ -3,13 +3,24 @@
 MPhil thesis implementation — Enhancing Robustness and Transparency in Pixel-Level Anti-Forensics: An Explainable AI Approach to Adversarial Forgery Evasion in Digital Image Forensics.
 
 ## Structure
-- `data/` — raw and processed datasets (raw/ excluded from Git, lives on Drive)
+- `data/` — `manifest.json` (the 8,981 image names with their train/test split); the images themselves are not in the repo
 - `models/` — saved model checkpoints (excluded from Git, lives on Drive)
 - `figures/` — all thesis figures (PNG, 300 DPI)
 - `results/` — JSON results files from each notebook
 - `notebooks/` — numbered Colab notebooks
-- `src/` — reusable Python modules (concealer, attribution module, spatial-concentration detector, suppression module)
+- `src/` — `trace_models.py`: Concealer, target localiser and metric definitions used by `scripts/reproduce_headline.py`
+- `scripts/` — dataset build, headline check, figure scripts
 - `demo/` — interactive Gradio pipeline demonstration
+
+## Reproducing the results
+
+`REPRODUCIBILITY.md` maps every reported number to its notebook, settings, result file and checkpoint hash.
+
+1. **Environment.** `pip install -r requirements.txt` (Python 3.11 or newer).
+2. **Data.** Download CASIA v2.0 and the DEFACTO copy-move and inpainting sets from Kaggle (links in `scripts/build_dataset.py`), then run `python scripts/build_dataset.py RAW_DIR OUT_DIR`. The split used for the reported numbers is listed in `data/manifest.json`. The build script sorts directory listings, so the DEFACTO sample it draws can differ from the one used for the reported numbers. For a like-for-like check, use the `processed_dataset.zip` from the study (not redistributed here, because of the source datasets' licences; available from the author on request).
+3. **Checkpoints.** Place `joint_v16_masked_r2_best.pt` and `supervisor_v5_balanced_checkpoint.pt` in `models/`. The scripts check their SHA-256 values.
+4. **Headline check.** `python scripts/reproduce_headline.py path/to/processed_dataset.zip` recomputes the full-test result (N = 2,246) and prints it beside the saved values. CPU takes about 80 minutes. A CPU run on 2026-12-19 matched the saved values to four decimals (per-image differences under 0.0003).
+5. **Everything else.** Run the notebooks in `notebooks/` on a Colab GPU in the order given in `REPRODUCIBILITY.md` section 3. Training is not bit-for-bit repeatable (cuDNN is not forced deterministic). Across the three seeds, recall after attack is 0.0144 ± 0.0040.
 
 ## Pipeline
 00 — GitHub/Drive setup (this notebook)  

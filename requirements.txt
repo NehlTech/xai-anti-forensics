@@ -1,0 +1,15 @@
+# Versions used for the reported runs (Colab, Python 3.13, see results/*_environment.json).
+# Local CPU use (figures, demo, scripts/reproduce_headline.py) also works with torch 2.11 / numpy 2.4.
+torch>=2.11
+torchvision>=0.26
+segmentation-models-pytorch==0.6.0
+timm==1.0.31
+numpy==2.4.6
+scipy>=1.16
+scikit-learn==1.6.1
+opencv-python-headless>=4.8
+pillow>=11
+pandas==2.2.3
+matplotlib==3.10.0
+joblib==1.6.0
+tqdm==4.67.3
